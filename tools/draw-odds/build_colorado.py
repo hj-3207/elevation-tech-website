@@ -104,6 +104,10 @@ def download_share(share_url, dest):
 
 # --------------------------------------------------------------------------- recap
 CODE = re.compile(r"^([A-Z]{2}[A-Z0-9]{3}[A-Z]\d[A-Z])$")   # goat/sheep units are letters: GEG01O1A
+# What starts a new hunt page. Broader than CODE so the preference-point-only code at the
+# end of each recap ("EP99999P", statewide point-only applications) starts its own entry;
+# before 2026-11-27 it didn't, and its statewide table was merged into the file's last hunt.
+START = re.compile(r"^[A-Z]{2}[A-Z0-9]{5}[A-Z]$")
 TOK = r"(?:\d+|-)"
 ROW = re.compile(rf"^(?:1 )?(\d+) ({TOK}) ({TOK}) ({TOK}) ({TOK}) ({TOK}) ({TOK}) (?:1 )?(\d+) ({TOK}) ({TOK}) ({TOK}) ({TOK}) ({TOK}) ({TOK})$")
 # Moose, Rocky Mountain bighorn and goat: two key columns, preference points (0-3) and
@@ -135,7 +139,7 @@ def parse_recap(path, weighted=False):
             # combined hunts: several codes sharing one quota and one table, listed together
             # ("EF003O2R EF003O3R"). Those are keyed "EF003O2R+EF003O3R" with "shared".
             first = body[0].split() if body else []
-            if first and all(CODE.match(c) for c in first):
+            if first and all(START.match(c) for c in first):
                 cur = {"quota": None, "drawn": None, "hybrid": None, "nrcap": None, "rows": {}, "choice": {}}
                 if len(first) > 1:
                     cur["shared"] = first
@@ -209,6 +213,15 @@ def verify_recap(hunts, quirks=None):
                 quirks.append(code)
             continue
         bad.append(code)
+    # Adult licenses drawn (post-draw box) must equal the 1st-4th choice draws; a hunt where
+    # they differ has had another code's table merged into it.
+    for code, h in hunts.items():
+        ch, d = h["choice"], h.get("drawn")
+        if not d or code in bad:
+            continue
+        drew = [sum(((ch.get(k) or ch.get(str(k))) or {"drew": [0] * 4})["drew"][i] for k in (1, 2, 3, 4)) for i in (0, 1)]
+        if drew != d[2:4]:
+            bad.append(code)
     return bad
 
 
@@ -266,24 +279,43 @@ def parse_w2_units(path):
     """{code: "41, 42, 52, 411, 421, 521"} from CPW Chapter W-2 via pdfplumber's tables.
     The unit cell is merged over a group of code rows (None below the first row, '' at
     the top of a continued page), so the last unit text carries down. Ranching for
-    Wildlife codes aren't in W-2."""
+    Wildlife codes aren't in W-2.
+    Some groups are missing a border in the PDF (deer 62 and 70, elk 61), so pdfplumber
+    gives those rows no unit cell at all and the label sits in a span no cell covers; the
+    previous group's units used to carry onto them. A row with no cell that lies below the
+    last unit cell reads the unit column's text over that uncovered span instead."""
     import pdfplumber
+    unit_text = re.compile(r"^\s*(\d|Public|All |Statewide|That portion|Those portions)")
+    clean = lambda u: re.sub(r"\s+", " ", u).replace(",,", ",").strip()
     out, carry = {}, ""
     with pdfplumber.open(path) as pdf:
         for page in pdf.pages:
-            for t in page.extract_tables():
+            for tb in page.find_tables():
+                t = tb.extract()
                 if not t:
                     continue
                 hdr = [((c or "").replace("\n", " ")) for c in t[0]]
                 ucol = next((i for i, c in enumerate(hdr) if c.lower().startswith("unit")), 0 if len(t[0]) >= 3 else None)
                 if ucol is None:
                     continue
-                for row in t:
+                xs = [r.cells[ucol] for r in tb.rows if ucol < len(r.cells) and r.cells[ucol]]
+                x0, x1 = (min(c[0] for c in xs), max(c[2] for c in xs)) if xs else (None, None)
+                tops = [r.bbox[1] for r in tb.rows] + [tb.bbox[3]]
+                cell_bottom = None          # bottom of the last unit cell seen in this table
+                for i, (row, prow) in enumerate(zip(t, tb.rows)):
                     cells = [(c or "") for c in row]
                     codes = [m.group(1) for c in cells for m in W2_CODE.finditer(c)]
+                    box = prow.cells[ucol] if ucol < len(prow.cells) else None
                     u = row[ucol] if ucol < len(row) else None
-                    if u and u.strip() and not W2_CODE.search(u) and re.match(r"^\s*(\d|Public|All |Statewide)", u):
-                        carry = re.sub(r"\s+", " ", u).replace(",,", ",").strip()
+                    if box:
+                        cell_bottom = box[3]
+                    elif codes and x0 is not None and cell_bottom is not None and prow.bbox[1] >= cell_bottom - 1:
+                        # Uncovered span: from here down to the next row that has a unit cell.
+                        j = next((k for k in range(i + 1, len(tb.rows)) if ucol < len(tb.rows[k].cells) and tb.rows[k].cells[ucol]), len(tb.rows))
+                        u = page.crop((x0, prow.bbox[1], x1, tops[j])).extract_text() or ""
+                        cell_bottom = tops[j]
+                    if u and u.strip() and not W2_CODE.search(u) and unit_text.match(u):
+                        carry = clean(u)
                     for c in codes:
                         if carry:
                             out[c] = carry
@@ -357,6 +389,8 @@ _MON = r"(?:Jan|Feb|March|Mar|April|Apr|May|June|July|Aug|Sept|Oct|Nov|Dec)\.?"
 _DATE = rf"{_MON} \d{{1,2}}\s?[–-]\s?(?:{_MON} )?\d{{1,2}}"
 _SEX = r"(?:New\s+)?(?:\d+\s+)?(?:Either|Bull|Cow|Buck|Doe|Antlered|Antlerless|Ram|Ewe|Billy|Nanny|Male|Female|Either-sex|Any)?"
 _ROWD = re.compile(rf"({_DATE})\s+{_SEX}\s*\+?\s*([A-Z]-[A-Z]-[A-Z0-9]{{3}}-[A-Z]\d-[A-Z])")
+# Moose "season choice" (X) rows print three windows: archery, muzzleloader, rifle.
+_ROW3 = re.compile(rf"({_DATE})\s+({_DATE})\s+({_DATE})\s+{_SEX}\s*([A-Z]-[A-Z]-[A-Z0-9]{{3}}-[A-Z]\d-X)")
 _BCODE = re.compile(r"\b([A-Z]-[A-Z]-[A-Z0-9]{3}-[A-Z]\d-[A-Z])\b")
 _TITLE = re.compile(rf"(?i)(Archery|Muzzleloader|Rifle)[^:]{{0,80}}?Season Dates?:\s*({_DATE})")
 _TITLE_METHOD = {"archery": "A", "muzzleloader": "M", "rifle": "R"}
@@ -373,12 +407,15 @@ def _iso(text, year):
 
 
 def parse_brochure_dates(path, year):
-    """{code: [start, end]} (ISO dates) from one brochure PDF."""
+    """{code: [start, end]} (ISO dates) from one brochure PDF. Moose season-choice codes get
+    [[archery start, end], [muzzleloader ...], [rifle ...]] instead (brochure p. 71)."""
     import pdfplumber
     out = {}
     with pdfplumber.open(path) as pdf:
         for pg in pdf.pages:
             flat = " ".join((pg.extract_text() or "").split())
+            for m in _ROW3.finditer(flat):
+                out.setdefault(m.group(4).replace("-", ""), [_iso(m.group(i), year) for i in (1, 2, 3)])
             for m in _ROWD.finditer(flat):
                 out.setdefault(m.group(2).replace("-", ""), _iso(m.group(1), year))
             # A table title's dates cover that table's codes only: same weapon as the title
@@ -410,6 +447,62 @@ def season_dates(year=2026):
     return out
 
 
+def parse_sg_units(path):
+    """{code: "S12, S78"} for the sheep and goat hunts valid in more than one unit, from the
+    sheep and goat brochure (they aren't in W-2). The brochure is two-column text, so this
+    works from word positions: a code takes the nearest unit list ("S12, S78") to its left,
+    within 40 pt vertically, that contains the code's own unit. Codes with no list are
+    valid only in their own unit. 2026: 16 codes, checked by hand against the brochure
+    (S-M-S80-O1-R sits beside S23's "S23, S27" label but has its own "S80")."""
+    import pdfplumber
+    out = {}
+    unit = re.compile(r"^■?([SG]\d{1,2}),?$")
+    with pdfplumber.open(path) as pdf:
+        for pg in pdf.pages:
+            words = pg.extract_words()
+            lists = []            # (x0, top, [units]) for runs like "S12," "S78" on one line
+            i = 0
+            while i < len(words):
+                w = words[i]
+                if unit.match(w["text"]) and w["text"].endswith(","):
+                    run, j = [unit.match(w["text"]).group(1)], i + 1
+                    while j < len(words) and abs(words[j]["top"] - w["top"]) < 2:
+                        if words[j]["text"] == "New":      # "S59, New S67": a newly added unit
+                            j += 1
+                            continue
+                        if not unit.match(words[j]["text"]):
+                            break
+                        run.append(unit.match(words[j]["text"]).group(1))
+                        if not words[j]["text"].endswith(","):
+                            break
+                        j += 1
+                    if len(run) > 1:
+                        lists.append((w["x0"], w["top"], run))
+                    i = j + 1
+                    continue
+                i += 1
+            for w in words:
+                m = re.fullmatch(r"([SG])-[MEF]-([SG]\d{2})-[A-Z]\d-[ARMX]", w["text"])
+                if not m:
+                    continue
+                own = m.group(2)[0] + str(int(m.group(2)[1:]))       # S01 -> S1, as printed
+                near = [(abs(t - w["top"]), us) for x, t, us in lists
+                        if own in us and x < w["x0"] and w["x0"] - x < 320 and abs(t - w["top"]) <= 40]
+                if near:
+                    out[w["text"].replace("-", "")] = ", ".join(min(near)[1])
+    return out
+
+
+def sg_units(year=2026):
+    """Sheep/goat multi-unit lists, cached as raw/colorado_sg_units_<year>.json."""
+    cache = RAW / f"colorado_sg_units_{year}.json"
+    if cache.exists():
+        return json.loads(cache.read_text(encoding="utf-8"))
+    out = parse_sg_units(PDF_DIR / "sheepgoat_brochure_2026.pdf")
+    cache.write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8")
+    return out
+
+
 def standard_dates(hunts, dates, agree=0.8, min_dated=3):
     """{(species letter, season, method): most common [start, end]} from the dated codes, only
     where those dates mostly agree (>= 80% of >= 3 dated codes). Checked 2026: the regular
@@ -419,12 +512,12 @@ def standard_dates(hunts, dates, agree=0.8, min_dated=3):
     by = collections.defaultdict(collections.Counter)
     for c in hunts:
         if dates.get(c):
-            by[(c[0], c[5:7], c[7])][tuple(dates[c])] += 1
+            by[(c[0], c[5:7], c[7])][json.dumps(dates[c])] += 1
     out = {}
     for k, v in by.items():
         top, n = v.most_common(1)[0]
         if sum(v.values()) >= min_dated and n / sum(v.values()) >= agree:
-            out[k] = list(top)
+            out[k] = json.loads(top)
     return out
 
 
@@ -559,7 +652,9 @@ def harvest_source(code, tables):
 
 
 def unit_tokens(units_text, code):
-    toks = re.findall(r"\b([SG]\d{1,2}|\d{1,3})\b", units_text or "")
+    # Wilderness descriptions name elevations ("above 10,000 feet"); those aren't units.
+    text = re.sub(r"\d{1,2},\d{3}\s*feet", "", units_text or "")
+    toks = re.findall(r"\b([SG]\d{1,2}|\d{1,3})\b", text)
     out = []
     for t in toks or [code[2:5]]:
         t = t.lstrip("0") if t[0].isdigit() else (t[0] + t[1:].zfill(2))
@@ -598,10 +693,11 @@ def hunt_harvest(code, units_text, hv):
 #  - elk, deer, pronghorn, bear: preference points top-down. A few applicants at levels
 #    above the cut-off miss (group applications draw at the lowest member's points), so the
 #    split is found like Utah's general-season deer: scanning up from the bottom, the
-#    guaranteed level is the lowest where >= 90% drew. Draws below the split are the hybrid
-#    draw's: a flat random draw among first-choice applicants with 5+ points (hunts that took
-#    10+ resident points the year before, 5+ licenses). That matched CPW's hybrid counts
-#    exactly or within 2 on 88-99% of hunts. -> "rand": "hybrid"
+#    guaranteed level is the lowest where >= 90% drew. The hybrid draw (hunts that took 10+
+#    resident points the year before, 5+ licenses) is a flat random draw among first-choice
+#    applicants with 5+ points; its size is CPW's own per-hunt hybrid count (set_hybrid).
+#    Other below-split draws (group applications) are left out of both parts of the quota,
+#    so quota [tags, by points, hybrid] can sum to less than tags. -> "rand": "hybrid"
 #  - moose, Rocky bighorn, goat: nobody under 3 preference points drew (0 of ~29,000 in
 #    2026). With 3, the random number is divided by (weighted points + 1): the chance is
 #    linear in (weighted + 1) up to 1, which matched the 2026 draws by weighted band.
@@ -665,10 +761,44 @@ def point_rows(x, ri, rule):
             out.append([pts, r[ri], r[4 + ri], 0])
     out.sort(key=lambda r: -r[0])
     if rule == "hybrid":
-        s = split_index([(r[0], r[1], r[2]) for r in out])
-        for i, r in enumerate(out):
-            r[3] = r[2] if s is None or i <= s else 0   # below the split: hybrid (random) draws
+        for r in out:
+            r[3] = r[2]      # by points, unless set_hybrid() moves some to the hybrid draw
+    return out               # weighted/flat: every draw is random (r[3] stays 0)
+
+
+def _spread(total, weights):
+    """Split an integer total over weights (largest remainder), never above each weight."""
+    s = sum(weights)
+    if not s or total <= 0:
+        return [0] * len(weights)
+    total = min(total, s)
+    raw = [total * w / s for w in weights]
+    out = [int(v) for v in raw]
+    for i in sorted(range(len(raw)), key=lambda i: -(raw[i] - out[i]))[:total - sum(out)]:
+        out[i] += 1
     return out
+
+
+def set_hybrid(rows, cpw_count):
+    """Mark hybrid (random) draws in {"R": rows, "N": rows} and return {res: hybrid tags}.
+    The candidates are draws below the split (90% rule) at 5+ points: the hybrid draw is
+    only for 5+ points. CPW prints each hunt's hybrid count, which is the truth; hunts not in
+    the hybrid draw have none, and below-split draws there are group applications drawing at
+    the lowest member's points (2026 elk: 66 such hunts, 2,275 draws). CPW's count includes
+    youth, who aren't in these adult rows, so the adult count is min(CPW, candidates); it is
+    split between residents and nonresidents, then over the point levels, by candidates.
+    Returns {res: (hybrid tags, all draws below the split)}."""
+    cand, below = {}, {}
+    for res, rs in rows.items():
+        s = split_index([(r[0], r[1], r[2]) for r in rs])
+        cand[res] = [r[2] if s is not None and i > s and r[0] >= 5 else 0 for i, r in enumerate(rs)]
+        below[res] = sum(r[2] for i, r in enumerate(rs) if s is not None and i > s)
+    keys = list(rows)
+    per_res = dict(zip(keys, _spread(cpw_count or 0, [sum(cand[k]) for k in keys])))
+    for res in keys:
+        for r, n in zip(rows[res], _spread(per_res[res], cand[res])):
+            r[3] = r[2] - n
+    return {k: (per_res[k], below[k]) for k in keys}
 
 
 def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
@@ -676,6 +806,7 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
     import build_utah as U
     units = json.loads((RAW / f"colorado_w2_units_{W2_YEAR}.json").read_text(encoding="utf-8"))
     dates = season_dates(year)
+    sg = sg_units(year)
     species = []
     for key, label, short, rule, icon in SPECIES:
         cur = json.loads((RAW / f"colorado_{key}_{year}_recap.json").read_text(encoding="utf-8"))
@@ -705,20 +836,28 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
                 continue
             drawn = x["drawn"]
             quota = {}
+            hyb = set_hybrid(rows, (x.get("hybrid") or [0, 0])[1]) if rule == "hybrid" else {}
             for res, ri in (("R", 2), ("N", 3)):
                 tags = drawn[ri]
                 if rule == "hybrid":
-                    hyb = sum(r[2] - r[3] for r in rows[res])
-                    quota[res] = [tags, max(0, tags - hyb), min(hyb, tags)]
+                    # By points: the draws at and above the split (top-down). Hybrid: CPW's
+                    # count. Other draws below the split (group applications) are neither:
+                    # no single applicant below the split can count on them, and counting
+                    # them as by-points tags pushed the model's split too low (2026 elk:
+                    # guaranteed reproduced 365/449 that way vs 429/449 this way).
+                    hy, below = hyb[res]
+                    hy = min(hy, tags)
+                    quota[res] = [tags, max(0, tags - below), hy]
                 else:
                     quota[res] = [tags, 0, tags]
             ch = x["choice"]
             choice2 = sum(sum((ch.get(str(c)) or ch.get(c) or {"drew": [0, 0]})["drew"][:2]) for c in (2, 3, 4))
-            unit_no = code[2:5].lstrip("0") or "0"
+            # Sheep/goat units are letters: S01 -> "S1", as CPW prints them.
+            unit_no = (code[2:5].lstrip("0") or "0") if code[2].isdigit() else code[2] + str(int(code[3:5]))
             h = {
                 "code": code,
                 "unit": f"Unit {unit_no}",
-                "units": units.get(code) or unit_no,
+                "units": units.get(code) or sg.get(code) or unit_no,
                 "weapon": season_label(code),
                 "seasons": [],
                 "wtype": METHOD.get(code[7], "Other"),     # Archery / Muzzleloader / Rifle / Any method
@@ -733,6 +872,8 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
             for y, hx in hist.get(code, {}).items():
                 if hx.get("rows"):
                     hh[y] = {"R": point_rows(hx, 0, rule), "N": point_rows(hx, 1, rule)}
+                    if rule == "hybrid":
+                        set_hybrid(hh[y], (hx.get("hybrid") or [0, 0])[1])
             for y, rec in outs.get(code, {}).items():
                 hh[y] = {"R": [], "N": [], "out": rec}     # guaranteed/split only (no applicants)
             if hh:
@@ -749,13 +890,18 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
         # season and method ("standard": true, said so on the page).
         std = standard_dates([h["code"] for h in hunts], dates)
         n_own = n_std = 0
+
+        def seasons(h, d):
+            if isinstance(d[0], list):     # moose season choice: one window per weapon
+                return [[w, s, e] for w, (s, e) in zip(("Archery", "Muzzleloader", "Rifle"), d)]
+            return [[h["weapon"], d[0], d[1]]]
         for h in hunts:
             d = dates.get(h["code"])
             if d:
-                h["seasons"] = [[h["weapon"], d[0], d[1]]]; n_own += 1
+                h["seasons"] = seasons(h, d); n_own += 1
             elif std.get((h["code"][0], h["code"][5:7], h["code"][7])):
-                d = std[(h["code"][0], h["code"][5:7], h["code"][7])]
-                h["seasons"] = [[h["weapon"], d[0], d[1]]]; h["stdDates"] = True; n_std += 1
+                h["seasons"] = seasons(h, std[(h["code"][0], h["code"][5:7], h["code"][7])])
+                h["stdDates"] = True; n_std += 1
         print(f"    season dates: {n_own} from the brochures, {n_std} standard, {len(hunts) - n_own - n_std} none")
         hunts.sort(key=lambda h: (int(re.sub(r"\D", "", h["unit"]) or 0), h["unit"], h["weapon"], h["code"]))
         sp = {"key": key, "label": label, "short": short, "icon": icon, "system": "preference" if rule == "hybrid" else "bonus",

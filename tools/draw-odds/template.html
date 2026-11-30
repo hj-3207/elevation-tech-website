@@ -93,7 +93,7 @@ main{position:relative;z-index:1;padding:8.5rem 1.5rem 4rem}
 .panel{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:1.25rem 1.35rem;position:relative;overflow:hidden;margin-bottom:1rem}
 /* Desktop: everything on one line at 1,400 px for every species, search first (far left). */
 .controls{display:flex;flex-wrap:wrap;align-items:center;gap:0.5rem 0.6rem;margin:0 0 0.5rem}
-.controls .q{order:-3;flex:1 1 150px;min-width:150px;max-width:280px;background:transparent;border:1px solid var(--border-strong);border-radius:6px;padding:0 0.85rem;min-height:40px;color:var(--text);font-family:var(--mono);font-size:0.74rem;transition:border-color 0.2s}
+.controls .q{order:-3;flex:1 1 96px;min-width:96px;max-width:280px;background:transparent;border:1px solid var(--border-strong);border-radius:6px;padding:0 0.85rem;min-height:40px;color:var(--text);font-family:var(--mono);font-size:0.74rem;transition:border-color 0.2s}
 .controls .q::placeholder{color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;font-size:0.7rem}
 .controls .q:hover{border-color:rgba(255,255,255,0.25)}
 .controls .q:focus{outline:none;border-color:var(--orange);box-shadow:0 0 0 3px var(--orange-tint-2)}
@@ -109,6 +109,7 @@ td .meta.units{font-size:0.72rem;color:var(--muted);white-space:normal;max-width
    the pointer), with an orange fill between them. */
 /* Desktop: a filter button that drops the slider down in a small box. */
 .pr-wrap{position:relative}
+.pr-wrap[hidden]{display:none!important}
 .pr-btn{background:none;line-height:1.2}
 .pr-btn b{font-weight:600;color:var(--soft);margin-left:0.1rem}
 .pr-btn.on{color:#fff;border-color:var(--orange);background:rgba(204,85,0,0.14)}
@@ -708,11 +709,11 @@ dl.facts dd{margin:0;color:var(--text);line-height:1.6}
     <!-- Phones only: everything but the search box folds behind this button. -->
     <button type="button" class="f-toggle" id="fToggle" aria-expanded="false" aria-controls="filtersMore">Filters<span class="f-count" id="fCount"></span><span class="caret" aria-hidden="true">▾</span></button>
     <div class="toggles" role="group" aria-label="Options">
-      <label class="tog" title="Within 1 point of guaranteed"><input type="checkbox" id="onlyRun"> Within 1 pt</label>
+      <label class="tog" id="onlyRunTog" title="Within 1 point of guaranteed"><input type="checkbox" id="onlyRun"> Within 1 pt</label>
       <label class="tog"><input type="checkbox" id="onlyStar"> Starred only</label>
       <!-- Colorado only (shown when the species has such hunts): private-land-only and
            Ranching for Wildlife codes, which need landowner permission / are resident-only. -->
-      <label class="tog" id="hidePLOtog" hidden><input type="checkbox" id="hidePLO"> Hide private land</label>
+      <label class="tog" id="hidePLOtog" title="Hide private-land-only hunts" hidden><input type="checkbox" id="hidePLO"> Hide private</label>
       <label class="tog" id="hideRFWtog" hidden><input type="checkbox" id="hideRFW"> Hide RFW</label>
     </div>
     <!-- Points to draw: a two-handled slider on the projected guaranteed points. It is
@@ -946,6 +947,10 @@ function analyze(h, res, system, light){
   // Only when tags ran out exactly at a level (nobody below drew) is that level the answer.
   const splitDrew = a.split ? (system === "bonus" ? a.split[3] : a.split[2]) : 0;
   a.guarPts = a.split && (splitDrew > 0 || !a.guar) ? a.split[0] + 1 : a.guar ? a.guar[0] : null;
+  // No tags for this residency (e.g. a Colorado code with no nonresident licenses): nobody
+  // drew, so there's no guaranteed level or split, only people who applied anyway.
+  a.noTags = !a.tags;
+  if (a.noTags){ a.guarPts = null; a.split = null; a.guar = null; a.allDrew = false; }
   a.randomOnly = system === "bonus" && a.bonusTags === 0 && a.randTags > 0;
   a.topGroup = a.guarPts != null ? rows.filter(r => r[0] >= a.guarPts).reduce((s,r) => s + r[1], 0) : 0;
   if (light) return a;
@@ -1057,7 +1062,9 @@ const RAND = {
 const randRule = () => (curSpecies() && curSpecies().rand) || "utah";
 function drawModel(pool, bonusTags, randTags){
   const rule = randRule(), R = RAND[rule] || RAND.utah;
-  const m = {pool, bonusTags, randTags, split: null, guar: null, k: 0, n: 0, tau: 0, rule, randomOnly: bonusTags === 0};
+  // noTags: nothing to draw (no licenses for this residency); treated as random-only so
+  // every odds is 0, and labelled "no tags".
+  const m = {pool, bonusTags, randTags, split: null, guar: null, k: 0, n: 0, tau: 0, rule, randomOnly: bonusTags === 0, noTags: bonusTags + randTags <= 0};
   let left = bonusTags; const rest = [];
   for (const [p, c] of pool){
     if (m.randomOnly){ rest.push([p, c]); continue; }
@@ -1140,8 +1147,11 @@ function colVal(h, a, key, p){
   }
   return null;
 }
+// Unit names in natural order: Colorado's "Unit 2" before "Unit 10", "S2" before "S10".
+const natKey = s => s.toLowerCase().replace(/\d+/g, n => n.padStart(6, "0"));
+const natCmp = (x, y) => x.localeCompare(y, undefined, {numeric: true});
 function sortVal(h, a, key, p){
-  if (key === "unit") return (h.unit + " " + h.weapon).toLowerCase();
+  if (key === "unit") return natKey(h.unit + " " + h.weapon);
   const v = colVal(h, a, key, p);
   return v == null ? (ui.sort.dir > 0 ? Infinity : -Infinity) : v;
 }
@@ -1201,6 +1211,11 @@ function render(){
   // Private-land / Ranching for Wildlife toggles only where the species has such hunts.
   $("#hidePLOtog").hidden = !sp.hunts.some(h => h.plo); $("#hidePLO").checked = ui.hidePLO;
   $("#hideRFWtog").hidden = !sp.hunts.some(h => h.rfw); $("#hideRFW").checked = ui.hideRFW;
+  // Weighted and pure random draws (Colorado moose, sheep, goat) have no guaranteed level,
+  // so "Within 1 pt" and "Pts to draw" would hide every hunt: hidden and not applied there.
+  const noGuar = sp.rand === "weighted" || sp.rand === "flat";
+  $("#onlyRunTog").hidden = noGuar; $("#prWrap").hidden = noGuar;
+  if (noGuar) delete ui.filters.proj;
   if (typeof showCurrentSpecies === "function") showCurrentSpecies();
   if (typeof renderPin === "function") renderPin();
   $("#starView").hidden = !ui.starView;
@@ -1219,7 +1234,7 @@ function render(){
     .filter(({h}) => !ui.onlyStar || ui.stars.has(st.state + ":" + h.code))
     .filter(({h}) => !(ui.hidePLO && h.plo) && !(ui.hideRFW && h.rfw))
     .filter(({a}) => {
-      if (!ui.onlyRun || p == null) return true;
+      if (!ui.onlyRun || p == null || noGuar) return true;
       const g = a.model ? a.model.guarPts : a.guarPts;
       return g != null && g <= p + 1;
     })
@@ -1231,10 +1246,10 @@ function render(){
       // Opening day (in either direction), then unit name A-Z; hunts without dates last.
       const sx = seasonStart(x.h), sy = seasonStart(y.h);
       if (!sx !== !sy) return sx ? -1 : 1;
-      return sx.localeCompare(sy) * d || x.h.unit.localeCompare(y.h.unit) || seasonEnd(x.h).localeCompare(seasonEnd(y.h)) || x.h.code.localeCompare(y.h.code);
+      return sx.localeCompare(sy) * d || natCmp(x.h.unit, y.h.unit) || seasonEnd(x.h).localeCompare(seasonEnd(y.h)) || x.h.code.localeCompare(y.h.code);
     }
     const vx = sortVal(x.h, x.a, k, p), vy = sortVal(y.h, y.a, k, p);
-    return (vx < vy ? -1 : vx > vy ? 1 : 0) * d || x.h.unit.localeCompare(y.h.unit) || seasonStart(x.h).localeCompare(seasonStart(y.h)) || x.h.code.localeCompare(y.h.code);
+    return (vx < vy ? -1 : vx > vy ? 1 : 0) * d || natCmp(x.h.unit, y.h.unit) || seasonStart(x.h).localeCompare(seasonStart(y.h)) || x.h.code.localeCompare(y.h.code);
   });
 
   const grouped = isGrouped();
@@ -1255,7 +1270,7 @@ function render(){
 
   renderHead(cols); renderMobileBar(cols);
   // How many filters are on, for the phone "Filters" button.
-  const nOn = ui.wtypes.size + (ui.onlyRun ? 1 : 0) + (ui.onlyStar ? 1 : 0) + activeFilters().length
+  const nOn = ui.wtypes.size + (ui.onlyRun && !noGuar ? 1 : 0) + (ui.onlyStar ? 1 : 0) + activeFilters().length
     + (ui.hidePLO && sp.hunts.some(h => h.plo) ? 1 : 0) + (ui.hideRFW && sp.hunts.some(h => h.rfw) ? 1 : 0);
   $("#fCount").textContent = nOn ? ` · ${nOn}` : "";
   $("#fToggle").classList.toggle("has", nOn > 0);
@@ -1304,7 +1319,8 @@ function rowHtml(st, sp, h, a, p, inGroup){
     const diff = nt[0] - a.tags;
     tags += `<span class="small">${st.drawYear}: ${fmt(a.tags)}${diff ? ` <span class="${diff > 0 ? "up" : "down"}">${diff > 0 ? "+" : ""}${diff}</span>` : ""}</span>`;
   }
-  const guar = a.allDrew ? `<span class="big">${a.guar ? a.guar[0] : 0}</span><span class="small">everyone drew</span>`
+  const guar = a.noTags ? noTagsCell()
+    : a.allDrew ? `<span class="big">${a.guar ? a.guar[0] : 0}</span><span class="small">everyone drew</span>`
     : a.guarPts != null ? `<span class="big">${a.guarPts}</span><span class="small">points</span>`
     : a.randomOnly ? `<span class="na">${randomOnlyLabel()[0]}</span><span class="small">${randomOnlyLabel()[1]}</span>` : `<span class="na">—</span>`;
   const split = a.split ? `<span class="big">${a.split[0]} pts</span><span class="small">${fmt(a.split[2])} of ${fmt(a.split[1])} drew</span>` : `<span class="na">—</span>`;
@@ -1315,6 +1331,7 @@ function rowHtml(st, sp, h, a, p, inGroup){
     : `<span class="pill ${oddsClass(o)}">${pct(o)}</span><span class="small">${mineNote(a.model, p, o)}</span>`;
   const m = a.model;
   const pGuar = !m ? `<span class="na">—</span>`
+    : m.noTags ? noTagsCell()
     : m.randomOnly ? `<span class="na">${randomOnlyLabel()[0]}</span><span class="small">${randomOnlyLabel()[1]}</span>`
     : m.all ? `<span class="big">${m.guarPts}</span><span class="small">all would draw</span>`
     : `<span class="big">${m.guarPts}</span><span class="small">points</span>`;
@@ -1374,6 +1391,7 @@ function demandCell(t){
 
 // "15 of 21,453 entries": your points + 1 against every entry in the random draw.
 function mineNote(m, p, o){
+  if (m.noTags) return "no tags";
   if (o >= 1 && !m.randomOnly) return "guaranteed";
   if (!m.randomOnly && p === m.split) return "in split group";
   if (m.rule === "hybrid") return m.randTags > 0 ? (p >= 5 ? `hybrid draw: ${fmt(m.randTags)} tag${m.randTags === 1 ? "" : "s"}, ${fmt(m.eligible)} in it` : "hybrid draw needs 5 pts") : "no hybrid draw";
@@ -1397,7 +1415,9 @@ const drawTypeText = sp => ({
   flat: "Random draw, no points",
 }[sp.rand] || (sp.system === "preference" ? "Preference-point draw (no random half)" : "Bonus-point draw (half to top points, half random)"));
 // Label for a hunt with no preference/bonus tags (random only), by draw rule.
-const randomOnlyLabel = () => ({weighted: ["weighted draw", "3+ points to draw"], flat: ["random draw", "no points"]}[randRule()] || ["random only", "no bonus tag"]);
+const randomOnlyLabel = () => ({weighted: ["weighted draw", "3+ points to draw"], flat: ["random draw", "no points"], hybrid: ["hybrid only", "no tags by points"]}[randRule()] || ["random only", "no bonus tag"]);
+// A residency with no tags in this hunt (shown instead of a guaranteed level).
+const noTagsCell = () => `<span class="na">no tags</span><span class="small">for ${ui.res === "R" ? "residents" : "nonresidents"}</span>`;
 
 // Sections of the hunt detail that fold on phones (closed by default there, and
 // remembered while the page is open). On desktop they're always open and the
@@ -1495,7 +1515,7 @@ function trendHtml(st, sp, h, a){
   const m = a.model;
   const body = rows.map((r, i) => `<tr><td>${r.y}</td><td>${cell(r, rows[i-1], "tags")}</td><td>${cell(r, rows[i-1], "apps")}</td>` +
     `<td>${r.tags || (r.out && r.guar != null) ? cell(r, rows[i-1], "guar") : "—"}</td><td>${r.split ? `${r.split[0]} <span class="na">(${fmt(r.split[2])} of ${fmt(r.split[1])})</span>` : "—"}</td></tr>`).join("") +
-    (m && !m.randomOnly ? `<tr class="proj-row"><td>${nextYear(st)} proj.</td><td>${fmt(a.next[0])}</td><td class="na">—</td><td>${m.guarPts}</td><td>${m.all ? "—" : `${m.split} <span class="na">(${fmt(m.k)} of ${fmt(m.n)})</span>`}</td></tr>` : "");
+    (m && !m.randomOnly ? `<tr class="proj-row"><td>${nextYear(st)} proj.</td><td>${fmt(a.next[0])}</td><td class="na">—</td><td>${m.guarPts}</td><td>${m.all ? "—" : `${m.split} <span class="na">(${fmt(m.k)} of ${fmt(Math.max(m.n, m.k, 1))})</span>`}</td></tr>` : "");
   return dsec("yby", `Year by year (${ui.res === "R" ? "residents" : "nonresidents"})`,
     creepChart(rows, m && !m.randomOnly ? m.guarPts : null, nextYear(st)) +
     `<table class="pts trend"><thead><tr><th>Draw</th><th>Tags</th><th>Applicants</th><th>Guaranteed</th><th>Split (drew)</th></tr></thead><tbody>${body}</tbody></table>`);
@@ -1578,7 +1598,7 @@ function renderExplain(st, sp){
   // Colorado: CPW's draw works differently, so its explanations replace Utah's.
   if (st.state === "CO"){
     const co = {
-      [`${tagYear(st)} tags`]: `Licenses drawn in the ${D} primary draw by adult ${ui.res === "R" ? "residents" : "nonresidents"}, from CPW's draw recap. Colorado caps nonresidents at 20% of a hunt's licenses where it took 6+ resident points, 35% elsewhere, so the Resident and Nonres numbers differ. ${sp.rand === "hybrid" ? `"By points · hybrid" splits off the licenses that went to the hybrid draw.` : ""}`,
+      [`${tagYear(st)} tags`]: `Licenses drawn in the ${D} primary draw by adult ${ui.res === "R" ? "residents" : "nonresidents"}, from CPW's draw recap. Colorado caps nonresidents at 20% of a hunt's licenses where it took 6+ resident points, 35% elsewhere, so the Resident and Nonres numbers differ. ${sp.rand === "hybrid" ? `"By points · hybrid" splits off the licenses that went to the hybrid draw. Some licenses are drawn below the split outside the hybrid draw (CPW's recap doesn't say why; group applications are the likely reason). They're in neither number, so the two can add up to less than the total.` : ""}`,
       [`${D} guaranteed at`]: sp.rand === "hybrid"
         ? `Colorado draws by preference points, top points first. A few applicants at levels that drew still miss (group applications draw at the lowest member's points), so the split group is the highest level where under 90% of first-choice applicants drew, and guaranteed is one point above it (even if nobody held that many). CPW's "drawn out at" report lists the split group itself.`
         : `Not used for ${esc(sp.short)}: ${sp.rand === "weighted" ? "licenses go by a weighted random draw, not straight by points" : "it's a pure random draw with no points"}.`,
@@ -1587,7 +1607,7 @@ function renderExplain(st, sp){
         ? `From CPW's ${H} harvest survey, the newest it has posted. Colorado reports harvest by game management unit and season, not by hunt code, so each hunt shows the harvest and hunters of its season summed over its valid units (antlered harvest for antlered hunts, all harvest for either-sex), with every license type in those units mixed in. Read it as how that area and season hunted, not this exact license. Units where CPW withholds a small sample are left out.`
         : `CPW's bear harvest report gives harvest by unit but not how many hunted, so there's no success rate for Colorado bear.`,
       [`Your ${N} odds`]: sp.rand === "hybrid"
-        ? `Licenses go top points down. On hunts that took 10+ resident points the year before (and have 5+ licenses), up to 20% go instead to the hybrid draw: a random draw among first-choice applicants with 5+ points who didn't draw by points, one chance each. Your odds are 100% above the split, part of the way at it, and the hybrid chance below it (0 under 5 points). Checked against the ${D} results: the draws below the split matched CPW's hybrid counts on nearly every hunt.`
+        ? `Licenses go top points down. On hunts that took 10+ resident points the year before (and have 5+ licenses), up to 20% go instead to the hybrid draw: a random draw among first-choice applicants with 5+ points who didn't draw by points, one chance each. Your odds are 100% above the split, part of the way at it, and the hybrid chance below it (0 under 5 points). The number of hybrid licenses per hunt is CPW's own count from the ${D} draw recap (adults only; CPW's count also includes youth). Most hunts have none.`
         : sp.rand === "weighted"
         ? `Moose, Rocky Mountain bighorn and goat use weighted points. You need 3 preference points to be in the draw (nobody under 3 drew in ${D}); after that each unsuccessful year adds a weighted point. Enter your total, 3 + weighted points. Your random number is divided by (weighted points + 1), so your chance is that many times a 3-point applicant's. This matched the ${D} draws by weighted points.`
         : `Desert bighorn is a pure random draw: no preference points, everyone who applies has the same chance.`,
@@ -1685,7 +1705,7 @@ function openFilter(key, anchor){
   const pop = $("#fpop"); popKey = key;
   const f = ui.filters[key] || {};
   if (col.filter === "units"){
-    const units = [...new Set(curSpecies().hunts.map(h => h.unit))].sort((a, b) => a.localeCompare(b));
+    const units = [...new Set(curSpecies().hunts.map(h => h.unit))].sort(natCmp);
     const sel = new Set(f.units || []);
     pop.innerHTML = `<div class="fp-title">Units</div><input type="text" class="fp-search" placeholder="Find a unit…" aria-label="Find a unit"><div class="fp-list">` +
       units.map(u => `<label data-u="${esc(u.toLowerCase())}"><input type="checkbox" value="${esc(u)}"${sel.has(u) ? " checked" : ""}> ${esc(u)}</label>`).join("") +
@@ -1806,10 +1826,11 @@ function renderStarred(st){
     try { a = analyze(h, ui.res, s.system); } finally { spOverride = null; }
     const id = st.state + ":" + h.code, m = a.model, nt = a.next;
     const tags = `<span class="big">${fmt(nt[0])}</span>` + (s.system === "bonus" && !s.rand && nt[0] ? `<span class="small">${fmt(nt[1])} bonus · ${fmt(nt[2])} random</span>` : s.rand === "hybrid" && nt[2] ? `<span class="small">${fmt(nt[1])} by points · ${fmt(nt[2])} hybrid</span>` : "");
-    const guar = a.allDrew ? `<span class="big">${a.guar ? a.guar[0] : 0}</span><span class="small">everyone drew</span>`
+    const guar = a.noTags ? noTagsCell()
+      : a.allDrew ? `<span class="big">${a.guar ? a.guar[0] : 0}</span><span class="small">everyone drew</span>`
       : a.guarPts != null ? `<span class="big">${a.guarPts}</span><span class="small">points</span>`
-      : a.randomOnly ? `<span class="na">${{weighted: "weighted draw", flat: "random draw"}[s.rand] || "random only"}</span>` : `<span class="na">—</span>`;
-    const pGuar = !m ? `<span class="na">—</span>` : m.randomOnly ? `<span class="na">${{weighted: "weighted draw", flat: "random draw"}[s.rand] || "random only"}</span>`
+      : a.randomOnly ? `<span class="na">${{weighted: "weighted draw", flat: "random draw", hybrid: "hybrid only"}[s.rand] || "random only"}</span>` : `<span class="na">—</span>`;
+    const pGuar = !m ? `<span class="na">—</span>` : m.noTags ? noTagsCell() : m.randomOnly ? `<span class="na">${{weighted: "weighted draw", flat: "random draw", hybrid: "hybrid only"}[s.rand] || "random only"}</span>`
       : `<span class="big">${m.guarPts}</span><span class="small">${m.all ? "all would draw" : "points"}</span>`;
     const pSplit = !m || m.randomOnly || m.all ? `<span class="na">—</span>` : `<span class="big">${m.split} pts</span><span class="small">${fmt(m.k)} of ${fmt(Math.max(m.n, m.k, 1))} draw</span>`;
     const odds = ui.profiles.map((prof, i) => {
