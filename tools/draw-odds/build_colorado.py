@@ -745,6 +745,11 @@ def split_index(rows):
     i = len(rows) - 1
     while i >= 0 and rows[i][2] / rows[i][1] < 0.9:
         i -= 1
+    if i < 0:
+        # No level reached 90%: the highest level where anyone drew is the split. Levels above
+        # it that drew nobody are odd applicants (likely groups), not where the tags ran out.
+        # Same rule as analyze() and build_utah._actual_guar(). 33 Colorado hunt-years.
+        return next((j for j, r in enumerate(rows) if r[2] > 0), 0)
     return None if i == len(rows) - 1 else i + 1
 
 
@@ -799,6 +804,114 @@ def set_hybrid(rows, cpw_count):
         for r, n in zip(rows[res], _spread(per_res[res], cand[res])):
             r[3] = r[2] - n
     return {k: (per_res[k], below[k]) for k in keys}
+
+
+PROJ_K = 10   # shrink weight (by-points tags) pulling a hunt's own jumper rate toward the species rate
+
+
+def choose_projection(species, draw_year):
+    """Pick each preference species' next-year projection method per residency by a strict
+    forecast: project each year only from earlier years (hunts competitive the year before),
+    score the average miss in guaranteed points, keep the best. Methods:
+      species  one jumper rate per by-points tag for the species (fit_dropins' d)
+      E        each hunt's own jumper history, shrunk toward the species rate (PROJ_K)
+      last     next year's guaranteed = this year's (the page fits its pool to that level)
+      plain    no jumpers
+    Writes sp["proj"][res] = {method, d (fallback/base rates), mae per method, n, years} and,
+    when E wins, h["jd"][res] = the hunt's own rates. Tested 2026-12-01 (tools/draw-odds/CLAUDE.md)."""
+    import build_utah as U
+
+    def competitive(rows):
+        i = len(rows) - 1
+        while i >= 0 and rows[i][2] / rows[i][1] < 0.9:
+            i -= 1
+        return i < len(rows) - 1
+
+    def extras(s):
+        pool = U._next_pool(s["prev"])
+        _, split = U._bonus_round(pool, s["bonus"])
+        if split is None:
+            return None
+        act = {r[0]: r[1] for r in s["cur"]}
+        e = [0.0] * 4
+        for p in set(pool) | set(act):
+            if p > split:
+                e[min(p - split, 4) - 1] += act.get(p, 0) - pool.get(p, 0)
+        return e
+
+    def rates(train):
+        """(species rate, {code: [extras, tags]}) from training samples."""
+        ex, t, byh = [0.0] * 4, 0.0, {}
+        for s in train:
+            if s["ex"] is None:
+                continue
+            t += s["bonus"]
+            b = byh.setdefault(s["code"], [[0.0] * 4, 0.0])
+            b[1] += s["bonus"]
+            for k in range(4):
+                ex[k] += s["ex"][k]
+                b[0][k] += s["ex"][k]
+        return [max(0.0, x / t) if t else 0.0 for x in ex], byh
+
+    def own(byh, code, dsp):
+        E, T = byh.get(code, [[0.0] * 4, 0.0])
+        return [max(0.0, (E[k] + PROJ_K * dsp[k]) / (T + PROJ_K)) for k in range(4)]
+
+    for sp in species:
+        sp["proj"] = {}
+        for res in ("R", "N"):
+            samples = []
+            for h in sp["hunts"]:
+                years = {int(y): t[res] for y, t in (h.get("hist") or {}).items()
+                         if isinstance(t, dict) and t.get(res) and not t.get("out")}
+                years[draw_year] = h["rows"][res]
+                for y in sorted(years):
+                    prev, cur = years.get(y - 1), years[y]
+                    if not prev or not cur:
+                        continue
+                    prev = sorted([r for r in prev if r[1] > 0], key=lambda r: -r[0])
+                    cur = [r for r in cur if r[1] > 0]
+                    if not prev or not cur or not competitive(prev):
+                        continue
+                    bonus = sum(r[3] for r in cur)
+                    act = U._actual_guar(cur, sp["system"])
+                    if bonus <= 0 or act is None:
+                        continue
+                    s = {"code": h["code"], "y": y, "prev": prev, "cur": cur, "bonus": bonus, "act": act,
+                         "last": U._actual_guar(prev, sp["system"])}
+                    s["ex"] = extras(s)
+                    samples.append(s)
+            years = sorted({s["y"] for s in samples})
+            err = {"species": [], "E": [], "last": [], "plain": []}
+            for y in years[1:]:                      # needs at least one earlier year to train on
+                dsp, byh = rates([s for s in samples if s["y"] < y])
+                for s in samples:
+                    if s["y"] != y or s["last"] is None:
+                        continue
+                    pool = U._next_pool(s["prev"])
+                    g = lambda d: U._bonus_round(U._with_dropins(pool, s["bonus"], d), s["bonus"])[0]
+                    err["plain"].append(s["act"] - U._bonus_round(pool, s["bonus"])[0])
+                    err["species"].append(s["act"] - g(dsp))
+                    err["E"].append(s["act"] - g(own(byh, s["code"], dsp)))
+                    err["last"].append(s["act"] - s["last"])
+            if not err["plain"]:
+                continue
+            mae = {k: round(sum(abs(x) for x in v) / len(v), 3) for k, v in err.items()}
+            bias = {k: round(sum(v) / len(v), 2) for k, v in err.items()}
+            # Lowest average miss; ties go to the modelled methods.
+            method = min(["E", "species", "plain", "last"], key=lambda k: mae[k])
+            dsp, byh = rates(samples)
+            # d: the species rate the page adds (E: the base for hunts with no history of their own;
+            # last: used only where last year's level can't be applied, e.g. everyone drew).
+            use_d = method in ("E", "species") or (method == "last" and mae["species"] < mae["plain"])
+            sp["proj"][res] = {"method": method, "d": [round(x, 4) for x in dsp] if use_d else None,
+                               "mae": mae, "bias": bias, "n": len(err["plain"]), "years": f"{years[1]}–{years[-1]}"}
+            if method == "E":
+                for h in sp["hunts"]:
+                    if h["code"] in byh:
+                        h.setdefault("jd", {})[res] = [round(x, 4) for x in own(byh, h["code"], dsp)]
+            print(f"    projection {sp['short']:<10} {res}: " + "  ".join(f"{k} {v:.2f}" for k, v in mae.items())
+                  + f"  -> {method} (n {len(err['plain'])})")
 
 
 def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
@@ -916,6 +1029,7 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
     # same fit and leave-one-year-out test as Utah, only for the preference species.
     pref = [s for s in species if s["rand"] == "hybrid"]
     U.fit_dropins(pref, year)
+    choose_projection(pref, year)
     for s in species:
         s.setdefault("dropin", {})
     state = {

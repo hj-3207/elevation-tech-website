@@ -639,6 +639,10 @@ def _actual_guar(rows, system):
         i -= 1
     if i == len(rows) - 1:
         return rows[i][0]
+    if i < 0:
+        # No level reached 90%: the split is the highest level where anyone drew (mirrors analyze()).
+        j = next((j for j, r in enumerate(rows) if r[2] > 0), None)
+        return rows[j][0] + 1 if j is not None else rows[0][0] + 1
     split = rows[i + 1]
     return split[0] + 1 if split[2] > 0 or i < 0 else rows[i][0]
 
