@@ -391,6 +391,9 @@ _SEX = r"(?:New\s+)?(?:\d+\s+)?(?:Either|Bull|Cow|Buck|Doe|Antlered|Antlerless|R
 _ROWD = re.compile(rf"({_DATE})\s+{_SEX}\s*\+?\s*([A-Z]-[A-Z]-[A-Z0-9]{{3}}-[A-Z]\d-[A-Z])")
 # Moose "season choice" (X) rows print three windows: archery, muzzleloader, rifle.
 _ROW3 = re.compile(rf"({_DATE})\s+({_DATE})\s+({_DATE})\s+{_SEX}\s*([A-Z]-[A-Z]-[A-Z0-9]{{3}}-[A-Z]\d-X)")
+_DATES = re.compile(_DATE)
+# Bear 5th-season rows print 3-4 windows before the code (see parse_brochure_dates).
+_ROWN = re.compile(rf"((?:{_DATE}\s+){{3,4}}){_SEX}\s*\+?\s*([A-Z]-[A-Z]-[A-Z0-9]{{3}}-[A-Z]\d-[A-Z])")
 _BCODE = re.compile(r"\b([A-Z]-[A-Z]-[A-Z0-9]{3}-[A-Z]\d-[A-Z])\b")
 _TITLE = re.compile(rf"(?i)(Archery|Muzzleloader|Rifle)[^:]{{0,80}}?Season Dates?:\s*({_DATE})")
 _TITLE_METHOD = {"archery": "A", "muzzleloader": "M", "rifle": "R"}
@@ -428,6 +431,34 @@ def parse_brochure_dates(path, year):
                     c = m.group(1).replace("-", "")
                     if c[7] == meth:
                         out.setdefault(c, d)
+    # Second pass over pdfium's text, which reads three layouts pdfplumber scrambles (stacked
+    # dates interleave letter by letter, rotated ranch names). Checked by hand 2026-12-02:
+    #  - 3-4 windows before a code: bear 5th-season rows "Oct. 14–18 Oct. 24–Nov. 1 Nov. 7–15
+    #    Nov. 18–22 B-E-001-O5-R" (pdfplumber kept only one window). These replace pdfplumber's.
+    #  - plain rows pdfplumber missed: goat "Weekdays only" units (G7, G10, G16), Ranching for
+    #    Wildlife ranches ("Burns Hole Ranch 25, 26, 35 Oct. 13–21 Either E-E-025-W1-R A").
+    # Not read: Ranching for Wildlife second windows ("Sept. 23–27 Buck D-M-006-W1-R A Nov. 16–20").
+    # pdfium's order in those tables isn't reliable enough to tell whose window a date is (tried
+    # 2026-12-02: it produced windows like Dec. 12 - Dec. 1), so RFW hunts show the first window.
+    import pypdfium2
+    doc = pypdfium2.PdfDocument(str(path))
+    try:
+        for i in range(len(doc)):
+            flat = " ".join(doc[i].get_textpage().get_text_range().split())
+            for m in _ROWN.finditer(flat):
+                # Only a run of its own: plains deer "X" tables stack six dates in two columns,
+                # and the last four of those aren't one code's windows.
+                if re.search(rf"{_DATE},?\s*$", flat[:m.start()]):
+                    continue
+                ws = [_iso(d, year) for d in _DATES.findall(m.group(1))]
+                if all(w and w[0] <= w[1] for w in ws):
+                    out[m.group(2).replace("-", "")] = ws
+            for m in _ROWD.finditer(flat):
+                d = _iso(m.group(1), year)
+                if d and d[0] <= d[1]:
+                    out.setdefault(m.group(2).replace("-", ""), d)
+    finally:
+        doc.close()
     return out
 
 
@@ -740,8 +771,21 @@ def hunt_notes(code, choice2):
     return notes
 
 
-def split_index(rows):
-    """rows [(pts, apps, drew)] high to low with apps > 0: index of the split row, or None."""
+def split_index(rows, cpw=False):
+    """rows [(pts, apps, drew)] high to low with apps > 0: index of the split row, or None.
+    cpw=True (hunt-years with no hybrid draw): CPW's own "drawn out at" rule, the lowest level
+    where anyone drew. Misses above it are group applications (a group draws at its lowest
+    member's points). Against CPW's 2024 report: 98% of 3,610 non-hybrid hunt-rows vs 92% for
+    the 90% rule, and 95% vs 0% of the 104 where most draws fell below the 90% split
+    (2026-12-02). Hybrid hunt-years keep the 90% rule (86% vs 47%): the hybrid draw's random
+    licenses land below the real cut-off."""
+    if cpw:
+        j = max((i for i, r in enumerate(rows) if r[2] > 0), default=None)
+        if j is None:
+            return None
+        if rows[j][2] < rows[j][1]:
+            return j                                  # partly drawn: the split
+        return None if j == len(rows) - 1 else j + 1  # all drew there: tags ran out exactly
     i = len(rows) - 1
     while i >= 0 and rows[i][2] / rows[i][1] < 0.9:
         i -= 1
@@ -795,7 +839,7 @@ def set_hybrid(rows, cpw_count):
     Returns {res: (hybrid tags, all draws below the split)}."""
     cand, below = {}, {}
     for res, rs in rows.items():
-        s = split_index([(r[0], r[1], r[2]) for r in rs])
+        s = split_index([(r[0], r[1], r[2]) for r in rs], cpw=not cpw_count)
         cand[res] = [r[2] if s is not None and i > s and r[0] >= 5 else 0 for i, r in enumerate(rs)]
         below[res] = sum(r[2] for i, r in enumerate(rs) if s is not None and i > s)
     keys = list(rows)
@@ -865,20 +909,30 @@ def choose_projection(species, draw_year):
                 years = {int(y): t[res] for y, t in (h.get("hist") or {}).items()
                          if isinstance(t, dict) and t.get(res) and not t.get("out")}
                 years[draw_year] = h["rows"][res]
+                # Which hunt-years use CPW's lowest-level rule (no hybrid draw; see split_index).
+                # For those, build_utah's "bonus" branch is that rule: by-points draws = all draws.
+                cut = {int(y): bool(t.get("cpwCut")) for y, t in (h.get("hist") or {}).items() if isinstance(t, dict)}
+                cut[draw_year] = bool(h.get("cpwCut"))
+                rule = lambda y: "bonus" if cut.get(y) else sp["system"]
                 for y in sorted(years):
                     prev, cur = years.get(y - 1), years[y]
                     if not prev or not cur:
                         continue
                     prev = sorted([r for r in prev if r[1] > 0], key=lambda r: -r[0])
-                    cur = [r for r in cur if r[1] > 0]
+                    cur = sorted([r for r in cur if r[1] > 0], key=lambda r: -r[0])
                     if not prev or not cur or not competitive(prev):
                         continue
-                    bonus = sum(r[3] for r in cur)
-                    act = U._actual_guar(cur, sp["system"])
+                    # By-points tags as the page counts them (quota[1] = tags - below): the draws
+                    # at and above the split. Below-split draws (groups, hybrid) aren't by points.
+                    si = split_index([(r[0], r[1], r[2]) for r in cur], cpw=cut.get(y, False))
+                    bonus = sum(r[2] for i, r in enumerate(cur) if si is None or i <= si)
+                    act = U._actual_guar(cur, rule(y))
                     if bonus <= 0 or act is None:
                         continue
+                    # "last" only where the page could use it: the year before had draws.
+                    last = U._actual_guar(prev, rule(y - 1)) if any(r[2] > 0 for r in prev) else None
                     s = {"code": h["code"], "y": y, "prev": prev, "cur": cur, "bonus": bonus, "act": act,
-                         "last": U._actual_guar(prev, sp["system"])}
+                         "last": last}
                     s["ex"] = extras(s)
                     samples.append(s)
             years = sorted({s["y"] for s in samples})
@@ -981,12 +1035,18 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
                 "plo": code[5] == "P",
                 "rfw": code[5] in "WJ",
             }
+            # cpwCut: no hybrid draw that year, so the split is CPW's lowest level drawn
+            # (split_index). The page's analyze() reads the same flag.
+            if rule == "hybrid" and not (x.get("hybrid") or [0, 0])[1]:
+                h["cpwCut"] = True
             hh = {}
             for y, hx in hist.get(code, {}).items():
                 if hx.get("rows"):
                     hh[y] = {"R": point_rows(hx, 0, rule), "N": point_rows(hx, 1, rule)}
                     if rule == "hybrid":
                         set_hybrid(hh[y], (hx.get("hybrid") or [0, 0])[1])
+                        if not (hx.get("hybrid") or [0, 0])[1]:
+                            hh[y]["cpwCut"] = True
             for y, rec in outs.get(code, {}).items():
                 hh[y] = {"R": [], "N": [], "out": rec}     # guaranteed/split only (no applicants)
             if hh:
@@ -1005,8 +1065,10 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
         n_own = n_std = 0
 
         def seasons(h, d):
-            if isinstance(d[0], list):     # moose season choice: one window per weapon
-                return [[w, s, e] for w, (s, e) in zip(("Archery", "Muzzleloader", "Rifle"), d)]
+            if isinstance(d[0], list):
+                if h["code"][7] == "X" and len(d) == 3:     # moose season choice: one window per weapon
+                    return [[w, s, e] for w, (s, e) in zip(("Archery", "Muzzleloader", "Rifle"), d)]
+                return [[h["weapon"], s, e] for s, e in d]  # bear 5th season, RFW second windows
             return [[h["weapon"], d[0], d[1]]]
         for h in hunts:
             d = dates.get(h["code"])

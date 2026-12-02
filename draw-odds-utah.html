@@ -932,7 +932,11 @@ function analyze(h, res, system, light){
   a.nextLoaded = !!(h.next && h.next[res]);
   if (!rows.length){ a.model = null; return a; }
 
-  if (system === "bonus"){
+  // Colorado hunt-years with no hybrid draw (h.cpwCut, set by the build) use CPW's own "drawn out
+  // at" rule: the lowest level where anyone drew is the split. Misses above it are group
+  // applications. By-points draws equal all draws there, so it's the bonus branch's logic.
+  // Mirrors build_colorado.split_index(cpw=True).
+  if (system === "bonus" || h.cpwCut){
     let idx = -1;
     for (let i = rows.length - 1; i >= 0; i--) if (rows[i][3] > 0){ idx = i; break; }
     if (idx >= 0){
@@ -957,6 +961,12 @@ function analyze(h, res, system, light){
   // Only when tags ran out exactly at a level (nobody below drew) is that level the answer.
   const splitDrew = a.split ? (system === "bonus" ? a.split[3] : a.split[2]) : 0;
   a.guarPts = a.split && (splitDrew > 0 || !a.guar) ? a.split[0] + 1 : a.guar ? a.guar[0] : null;
+  // Tags ran out exactly at a level (the next level down drew none by points): that top group
+  // used every tag, so it is the split (all of it drawing) and split = guaranteed.
+  // a.splitShare keeps the share drawn at the level below for the "last year's level" fit.
+  a.exact = !!(a.split && a.guar && splitDrew === 0);
+  a.splitShare = a.split ? a.split[2] / a.split[1] : null;
+  if (a.exact) a.split = a.guar;
   // No tags for this residency (e.g. a Colorado code with no nonresident licenses): nobody
   // drew, so there's no guaranteed level or split, only people who applied anyway.
   a.noTags = !a.tags;
@@ -971,10 +981,10 @@ function analyze(h, res, system, light){
 }
 
 // Tags and guaranteed points for an earlier draw (rows from DWR's PDFs).
-function pastDraw(rows, res, system){
+function pastDraw(rows, res, system, cpwCut){
   if (!rows || !rows.length) return null;
   const tot = rows.reduce((s, r) => s + r[2], 0), bon = rows.reduce((s, r) => s + r[3], 0);
-  const x = analyze({rows: {[res]: rows}, quota: {[res]: [tot, bon, tot - bon]}}, res, system, true);
+  const x = analyze({rows: {[res]: rows}, quota: {[res]: [tot, bon, tot - bon]}, cpwCut}, res, system, true);
   return {tags: tot, guar: x.tags ? x.guarPts : null};
 }
 // Year-over-year changes. Tags compare permits drawn (the PDFs don't give
@@ -984,7 +994,7 @@ function trend(h, res, system, a){
   // Colorado 2024 has only CPW's "Drawn Out At" record: guaranteed points, no tag count.
   const past = y => { const e = h.hist && h.hist[y]; if (!e) return null;
     if (e.out) return e.out[res] ? {tags: null, guar: e.out[res].guar} : null;
-    return pastDraw(e[res], res, system); };
+    return pastDraw(e[res], res, system, e.cpwCut); };
   const p1 = past(D-1), p2 = past(D-2);
   const diff = (x, y) => x == null || y == null ? null : x - y;
   const t = {from1: D-1, from2: D-2, to: D, isNew: !p1 && !p2};
@@ -1006,7 +1016,7 @@ function trend(h, res, system, a){
   if (prev && prev.length && a.guarPts != null && !a.randomOnly && a.tags){
     const pr = prev.filter(r => r[1] > 0).sort((x, y) => y[0] - x[0]);
     const tot = pr.reduce((s, r) => s + r[2], 0), bon = pr.reduce((s, r) => s + r[3], 0);
-    const ref = analyze({rows: {[res]: pr}, quota: {[res]: [tot, bon, tot - bon]}}, res, system, true);
+    const ref = analyze({rows: {[res]: pr}, quota: {[res]: [tot, bon, tot - bon]}, cpwCut: h.hist[D-1].cpwCut}, res, system, true);
     const pm = projectModel(h, res, pr, a.bonusTags, a.randTags, ref, true);
     if (pm.guarPts != null && !pm.randomOnly){
       t.projected = pm.guarPts; t.miss = a.guarPts - pm.guarPts; t.dropins = pm.dropins; t.target = pm.target;
@@ -1019,6 +1029,9 @@ function trend(h, res, system, a){
 // Everyone who didn't draw comes back with one more point; the same number of
 // new applicants start at 0. Assumes nobody switches hunts or quits applying.
 function nextPool(rows){
+  // No points (Colorado desert bighorn): nobody gains a point, so next year's pool is this
+  // year's applicants, not those who missed plus the same count again.
+  if (randRule() === "flat"){ const n = rows.reduce((s, r) => s + r[1], 0); return n > 0 ? [[0, n]] : []; }
   const m = new Map();
   rows.forEach(r => { const u = r[1] - r[2]; if (u > 0) m.set(r[0]+1, (m.get(r[0]+1) || 0) + u); });
   const zero = rows.find(r => r[0] === 0);
@@ -1058,7 +1071,7 @@ function projectModel(h, res, rows, bonusTags, randTags, ref, sameTags){
   let pool = adj ? adj.pool : pool0, target = null;
   const pj = projFor(res);
   if (pj && pj.method === "last" && sameTags && ref && ref.guarPts != null && ref.split && !ref.allDrew && !ref.randomOnly && !ref.noTags){
-    const fit = toTarget(pool, bonusTags, ref.guarPts, ref.split[2] / ref.split[1]);
+    const fit = toTarget(pool, bonusTags, ref.guarPts, ref.splitShare);
     if (fit){ pool = fit; target = ref.guarPts; }
   }
   const m = drawModel(pool, bonusTags, randTags);
@@ -1123,10 +1136,10 @@ function drawModel(pool, bonusTags, randTags){
   // noTags: nothing to draw (no licenses for this residency); treated as random-only so
   // every odds is 0, and labelled "no tags".
   const m = {pool, bonusTags, randTags, split: null, guar: null, k: 0, n: 0, tau: 0, rule, randomOnly: bonusTags === 0, noTags: bonusTags + randTags <= 0};
-  let left = bonusTags; const rest = [];
+  let left = bonusTags, guarN = 0; const rest = [];
   for (const [p, c] of pool){
     if (m.randomOnly){ rest.push([p, c]); continue; }
-    if (m.split == null && left > 0 && c <= left){ left -= c; m.guar = p; continue; }
+    if (m.split == null && left > 0 && c <= left){ left -= c; m.guar = p; guarN = c; continue; }
     if (m.split == null){ m.split = p; m.k = left; m.n = c; left = 0; if (c > m.k) rest.push([p, c - m.k]); continue; }
     rest.push([p, c]);
   }
@@ -1136,6 +1149,9 @@ function drawModel(pool, bonusTags, randTags){
   m.all = !m.randomOnly && m.split == null;
   // Same rule as analyze(): split + 1 when the split group gets some tags.
   m.guarPts = m.randomOnly ? null : m.split != null && (m.k > 0 || m.guar == null) ? m.split + 1 : m.guar != null ? m.guar : 0;
+  // Same as analyze(): tags ran out exactly at a level, so that group is the split, all drawing.
+  m.exact = !m.randomOnly && m.split != null && m.k === 0 && m.guar != null;
+  if (m.exact){ m.split = m.guar; m.k = m.n = guarN; }
   const prob = (p, t) => { const w = R.w(p); if (w <= 0) return 0; if (t === Infinity) return 1; return R.linear ? Math.min(1, w * t) : 1 - Math.exp(-w * t); };
   if (randTags <= 0 || !m.eligible) m.tau = 0;
   else if (randTags >= m.eligible) m.tau = Infinity;
@@ -1152,7 +1168,9 @@ function drawModel(pool, bonusTags, randTags){
 function oddsAt(m, p){
   if (!m || p == null) return null;
   if (m.randomOnly) return m.randAt(p);
-  if (m.all || p > m.split) return 1;
+  // At or above the guaranteed level. Not just "above the split": when the by-points tags ran
+  // out exactly at a level (k = 0), points between the split and that level draw nothing by points.
+  if (m.all || p >= m.guarPts) return 1;
   if (p === m.split) return m.k / m.n + (1 - m.k / m.n) * m.randAt(p);
   return m.randAt(p);
 }
@@ -1572,7 +1590,7 @@ function trendHtml(st, sp, h, a){
   if (!years.length) return "";
   const yearRow = (y, rows) => {
     const tot = rows.reduce((s, r) => s + r[2], 0), bon = rows.reduce((s, r) => s + r[3], 0);
-    const x = analyze({rows: {[ui.res]: rows}, quota: {[ui.res]: [tot, bon, tot - bon]}}, ui.res, sp.system, true);
+    const x = analyze({rows: {[ui.res]: rows}, quota: {[ui.res]: [tot, bon, tot - bon]}, cpwCut: h.hist[y].cpwCut}, ui.res, sp.system, true);
     return {y, tags: x.tags, apps: x.apps, guar: x.guarPts, split: x.split};
   };
   // A year with only CPW's "Drawn Out At" record (Colorado 2024): guaranteed and split, no tags/applicants.
@@ -1659,7 +1677,7 @@ function renderExplain(st, sp){
       ? `Permits for the ${N} draw. The small line shows ${D} and the change. Bonus hunts: half the tags (rounded up) go to the top point holders, the rest to the random draw. A hunt with a single tag sends it to the random draw.`
       : `Permits from the ${D} draw. DWR releases ${N} numbers in the spring; until then the ${N} projections use these. Bonus hunts: half the tags (rounded up) go to the top point holders, the rest to the random draw. A hunt with a single tag sends it to the random draw.`],
     [`${D} guaranteed at`, `One point above the ${D} split group. Anyone with that many points was ahead of everyone in the split group, so they drew, even in a hunt where nobody actually held that many. If the bonus tags ran out exactly at a level (nobody below it got one), it's that level.`],
-    [`${D} split group`, `The point level where the bonus tags ran out. "X of Y drew" counts everyone in that group who drew, bonus or random.`],
+    [`${D} split group`, `The point level where the bonus tags ran out. "X of Y drew" counts everyone in that group who drew, bonus or random. If that level's group used the last tags exactly, with nobody below getting one, it's the split and the guaranteed level both.`],
     [`Your ${N} odds`, `First the bonus tags go top points down. Everyone left goes in the hat with points + 1 entries each. Example: 10 people at 15 points hold 160 entries, 30 at 14 hold 450, and so on down to 0 points. Your 6 entries (5 points) are compared to that total. Tags come out one at a time and a winner's other entries are pulled, which the math accounts for. This matched the ${D} results at every point level.`],
     [`${N} projected guaranteed / split`, `Everyone who drew in ${D} is removed, everyone who didn't comes back with one more point, and the same number of new applicants start at 0. The bonus tags (${st.nextTags ? N : D} numbers) are handed out top points down: the split is where they run out, guaranteed is the level above it. See the assumptions below the table.`],
     [`${H} harvest success`, sp.key === "bear"
@@ -1683,9 +1701,9 @@ function renderExplain(st, sp){
     const co = {
       [`${tagYear(st)} tags`]: `Licenses drawn in the ${D} primary draw by adult ${ui.res === "R" ? "residents" : "nonresidents"}, from CPW's draw recap. Colorado caps nonresidents at 20% of a hunt's licenses where it took 6+ resident points, 35% elsewhere, so the Resident and Nonres numbers differ. ${sp.rand === "hybrid" ? `"By points · hybrid" splits off the licenses that went to the hybrid draw. Some licenses are drawn below the split outside the hybrid draw (CPW's recap doesn't say why; group applications are the likely reason). They're in neither number, so the two can add up to less than the total.` : ""}`,
       [`${D} guaranteed at`]: sp.rand === "hybrid"
-        ? `Colorado draws by preference points, top points first. A few applicants at levels that drew still miss (group applications draw at the lowest member's points), so the split group is the highest level where under 90% of first-choice applicants drew, and guaranteed is one point above it (even if nobody held that many). CPW's "drawn out at" report lists the split group itself.`
+        ? `Colorado draws by preference points, top points first. The split group is the lowest point level where anyone drew, the same as CPW's "drawn out at" report, and guaranteed is one point above it (even if nobody held that many). A few applicants above the split still miss: a group application draws at its lowest member's points, so they count as solo hunters with more points would not. If a level's group used the last licenses exactly and nobody below drew, that level is both the split and guaranteed. Hunts in the hybrid draw are the exception: its licenses go at random to applicants with 5+ points below the real cut-off, so there the split is the highest level where under 90% drew.`
         : `Not used for ${esc(sp.short)}: ${sp.rand === "weighted" ? "licenses go by a weighted random draw, not straight by points" : "it's a pure random draw with no points"}.`,
-      [`${D} split group`]: `The point level where licenses ran out: some drew, some didn't.`,
+      [`${D} split group`]: `The point level where licenses ran out: some drew, some didn't. If a level's group used the last licenses exactly, with nobody below drawing, it's that level, and it equals guaranteed.`,
       [`${H} harvest success`]: sp.harvestByUnit
         ? `From CPW's ${H} harvest survey, the newest it has posted. Colorado reports harvest by game management unit and season, not by hunt code, so each hunt shows the harvest and hunters of its season summed over its valid units (antlered harvest for antlered hunts, all harvest for either-sex), with every license type in those units mixed in. Read it as how that area and season hunted, not this exact license. Units where CPW withholds a small sample are left out.`
         : `CPW's bear harvest report gives harvest by unit but not how many hunted, so there's no success rate for Colorado bear.`,
