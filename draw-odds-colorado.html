@@ -1520,14 +1520,21 @@ function dsec(key, title, inner){
 
 function detailHtml(st, sp, h, a, p, ncol){
   const N = nextYear(st), max = Math.max(1, ...a.rows.map(r => r[1]));
+  // Colorado moose/Rocky bighorn/goat (weighted) and desert bighorn (flat) have no
+  // by-points tags at all: every license is drawn at random, so one "Drew" column.
+  const allRandom = sp.rand === "weighted" || sp.rand === "flat";
+  const twoCol = sp.system === "bonus" && !allRandom;
   const rows = a.rows.map(r => {
     const bon = r[3], ran = r[2] - r[3];
     const cls = (p === r[0] ? "me " : "") + (a.split && a.split[0] === r[0] ? "split" : "");
     const w = r[1] / max * 100;
-    return `<tr class="${cls}"><td>${r[0]}</td><td>${fmt(r[1])}</td>${sp.system === "bonus" ? `<td>${fmt(bon)}</td><td>${fmt(ran)}</td>` : `<td>${fmt(r[2])}</td>`}
+    return `<tr class="${cls}"><td>${r[0]}</td><td>${fmt(r[1])}</td>${twoCol ? `<td>${fmt(bon)}</td><td>${fmt(ran)}</td>` : `<td>${fmt(r[2])}</td>`}
       <td>${pct(r[2]/r[1])}</td><td class="est">${pct(oddsAt(a.model, r[0]))}</td><td class="bar"><div class="barbox" style="width:${Math.max(w,2).toFixed(1)}%" title="${r[1]} applicants">
-      ${sp.system === "bonus" ? `<i class="b" style="width:${(bon/r[1]*100).toFixed(1)}%"></i><i class="r" style="width:${(ran/r[1]*100).toFixed(1)}%"></i>` : `<i class="b" style="width:${(r[2]/r[1]*100).toFixed(1)}%"></i>`}</div></td></tr>`;
+      ${twoCol ? `<i class="b" style="width:${(bon/r[1]*100).toFixed(1)}%"></i><i class="r" style="width:${(ran/r[1]*100).toFixed(1)}%"></i>` : `<i class="${allRandom ? "r" : "b"}" style="width:${(r[2]/r[1]*100).toFixed(1)}%"></i>`}</div></td></tr>`;
   }).join("");
+  const legend = twoCol ? `<span>Bonus tag</span><span class="r">Random tag</span><span class="s">Split group</span>`
+    : allRandom ? `<span class="r">${sp.rand === "weighted" ? "Drew in the weighted random draw (3+ points)" : "Drew in the random draw"}</span>`
+    : `<span>Drew</span><span class="s">Split group</span>`;
   const seasons = (h.seasons || []).map(s => `${esc(s[0])}: ${fmtDate(s[1])} – ${fmtDate(s[2])}`).join("<br>") +
     // Colorado codes the brochure doesn't date readably carry the standard dates for their season.
     (h.stdDates ? ` <span class="na">(the standard dates for this season; check CPW's brochure for this hunt)</span>` : "");
@@ -1541,8 +1548,8 @@ function detailHtml(st, sp, h, a, p, ncol){
     : `${st.drawYear}: ${fmt(h.quota.R[0])} resident · ${fmt(h.quota.N[0])} nonresident<br><span class="na">${N} numbers not released yet</span>`;
   return `<tr class="detail"><td colspan="${ncol}"><div class="detail detail-grid">
     <div>${dsec("pl", `${st.drawYear} draw by point level (${ui.res === "R" ? "residents" : "nonresidents"})`, `
-      <table class="pts"><thead><tr><th>Points</th><th>Applied</th>${sp.system === "bonus" ? "<th>Bonus drew</th><th>Random drew</th>" : "<th>Drew</th>"}<th>${st.drawYear} success</th><th>${N} est.</th><th class="l">Share drawn</th></tr></thead><tbody>${rows}</tbody></table>
-      <div class="legend">${sp.system === "bonus" ? `<span>Bonus tag</span><span class="r">Random tag</span>` : `<span>Drew</span>`}<span class="s">Split group</span></div>`)}
+      <table class="pts"><thead><tr><th>Points</th><th>Applied</th>${twoCol ? "<th>Bonus drew</th><th>Random drew</th>" : "<th>Drew</th>"}<th>${st.drawYear} success</th><th>${N} est.</th><th class="l">Share drawn</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="legend">${legend}</div>`)}
     </div>
     <div>
       ${trendHtml(st, sp, h, a)}
