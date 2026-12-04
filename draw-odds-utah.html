@@ -930,7 +930,15 @@ function analyze(h, res, system, light){
   // Tags for the upcoming draw: the new numbers once loaded, otherwise last year's.
   a.next = (h.next && h.next[res]) || q;
   a.nextLoaded = !!(h.next && h.next[res]);
-  if (!rows.length){ a.model = null; return a; }
+  if (!rows.length){
+    // Tags but no 1st-choice applicants (29 Colorado rows, 4 Utah nonresident rows): a
+    // 1st-choice application at 0 points would have drawn. No model, since there's no pool
+    // to project from. Colorado's "2nd choice" badge says where the tags went (a.second).
+    a.noFirst = a.tags > 0;
+    a.second = (h.notes || []).some(n => n[0] === "2nd choice");
+    if (a.noFirst) a.guarPts = 0;
+    a.model = null; return a;
+  }
 
   // Colorado hunt-years with no hybrid draw (h.cpwCut, set by the build) use CPW's own "drawn out
   // at" rule: the lowest level where anyone drew is the split. Misses above it are group
@@ -1311,7 +1319,7 @@ function render(){
     .filter(({h}) => !(ui.hidePLO && h.plo) && !(ui.hideRFW && h.rfw))
     .filter(({a}) => {
       if (!ui.onlyRun || p == null || noGuar) return true;
-      const g = a.model ? a.model.guarPts : a.guarPts;
+      const g = a.model ? a.model.guarPts : a.noFirst ? null : a.guarPts;
       return g != null && g <= p + 1;
     })
     .filter(({h, a}) => passFilters(h, a, p));
@@ -1396,6 +1404,7 @@ function rowHtml(st, sp, h, a, p, inGroup){
     tags += `<span class="small">${st.drawYear}: ${fmt(a.tags)}${diff ? ` <span class="${diff > 0 ? "up" : "down"}">${diff > 0 ? "+" : ""}${diff}</span>` : ""}</span>`;
   }
   const guar = a.noTags ? noTagsCell()
+    : a.noFirst ? noFirstCell(st, a)
     : a.allDrew ? `<span class="big">${a.guar ? a.guar[0] : 0}</span><span class="small">everyone drew</span>`
     : a.guarPts != null ? `<span class="big">${a.guarPts}</span><span class="small">points</span>`
     : a.randomOnly ? `<span class="na">${randomOnlyLabel()[0]}</span><span class="small">${randomOnlyLabel()[1]}</span>` : `<span class="na">—</span>`;
@@ -1403,10 +1412,10 @@ function rowHtml(st, sp, h, a, p, inGroup){
   const hv = harvCell(h.harvest);
   const o = oddsAt(a.model, p);
   const mine = p == null ? `<span class="na">add points</span>`
-    : o == null ? `<span class="na">—</span>`
+    : o == null ? (a.noFirst ? notProjCell(st, a) : `<span class="na">—</span>`)
     : `<span class="pill ${oddsClass(o)}">${pct(o)}</span><span class="small">${mineNote(a.model, p, o)}</span>`;
   const m = a.model;
-  const pGuar = !m ? `<span class="na">—</span>`
+  const pGuar = !m ? (a.noFirst ? notProjCell(st, a) : `<span class="na">—</span>`)
     : m.noTags ? noTagsCell()
     : m.randomOnly ? `<span class="na">${randomOnlyLabel()[0]}</span><span class="small">${randomOnlyLabel()[1]}</span>`
     : m.all ? `<span class="big">${m.guarPts}</span><span class="small">all would draw</span>`
@@ -1507,7 +1516,11 @@ function oneTagNote(a){
   return `Only 1 tag for ${ui.res === "R" ? "residents" : "nonresidents"}. One high-point applicant moving in or out can shift the guaranteed level by several points, so treat the projection as rough.`
     + (curState().state === "CO" ? ` In 2023–2026, Colorado's projections for one-license hunts missed by about 2 points on average, against under 1 point for hunts with 4 or more licenses.` : "");
 }
-const noTagsCell = () => `<span class="na">no tags</span><span class="small">for ${ui.res === "R" ? "residents" : "nonresidents"}</span>`;
+const noFirstWhere = a => a.second ? `Its tags went to hunters who listed it as a 2nd or later choice, so a` : `So a`;
+const noFirstText = (st, a) => `Nobody applied for this hunt as a 1st choice in ${st.drawYear} (${ui.res === "R" ? "residents" : "nonresidents"}). ${noFirstWhere(a)} 1st-choice application with any points, 0 included, would have drawn. ${nextYear(st)} isn't projected: with no 1st-choice applicants there's nothing to project from, and a single hunter picking it first would change that.`;
+const noFirstCell = (st, a) => `<span class="big" title="${esc(noFirstText(st, a))}">0</span><span class="small" title="${esc(noFirstText(st, a))}">no 1st choice</span>`;
+const notProjCell = (st, a) => `<span class="na" title="${esc(noFirstText(st, a))}">not projected</span>`;
+const noTagsCell = () =>`<span class="na">no tags</span><span class="small">for ${ui.res === "R" ? "residents" : "nonresidents"}</span>`;
 
 // Sections of the hunt detail that fold on phones (closed by default there, and
 // remembered while the page is open). On desktop they're always open and the
@@ -1547,7 +1560,8 @@ function detailHtml(st, sp, h, a, p, ncol){
     ? `${N}: ${fmt(h.next.R[0])} resident · ${fmt(h.next.N[0])} nonresident<br>${st.drawYear}: ${fmt(h.quota.R[0])} resident · ${fmt(h.quota.N[0])} nonresident`
     : `${st.drawYear}: ${fmt(h.quota.R[0])} resident · ${fmt(h.quota.N[0])} nonresident<br><span class="na">${N} numbers not released yet</span>`;
   return `<tr class="detail"><td colspan="${ncol}"><div class="detail detail-grid">
-    <div>${dsec("pl", `${st.drawYear} draw by point level (${ui.res === "R" ? "residents" : "nonresidents"})`, `
+    <div>${dsec("pl", `${st.drawYear} draw by point level (${ui.res === "R" ? "residents" : "nonresidents"})`, a.noFirst
+      ? `<p class="na">No 1st-choice applicants for the ${fmt(a.tags)} tag${a.tags === 1 ? "" : "s"}${a.second ? `. They went to hunters who listed this hunt as a 2nd or later choice` : ""}.</p>` : `
       <table class="pts"><thead><tr><th>Points</th><th>Applied</th>${twoCol ? "<th>Bonus drew</th><th>Random drew</th>" : "<th>Drew</th>"}<th>${st.drawYear} success</th><th>${N} est.</th><th class="l">Share drawn</th></tr></thead><tbody>${rows}</tbody></table>
       <div class="legend">${legend}</div>`)}
     </div>
@@ -1603,7 +1617,8 @@ function trendHtml(st, sp, h, a){
   // A year with only CPW's "Drawn Out At" record (Colorado 2024): guaranteed and split, no tags/applicants.
   const outRow = (y, o) => ({y, tags: null, apps: null, guar: o ? o.guar : null, split: o && o.split, out: true});
   const rows = years.map(y => h.hist[y].out ? outRow(y, h.hist[y].out[ui.res]) : yearRow(y, h.hist[y][ui.res] || []));
-  rows.push({y: String(st.drawYear), tags: a.drew, apps: a.apps, guar: a.guarPts, split: a.split});
+  // No 1st-choice applicants: the tags still went (to 2nd+ choices), and 0 points would have drawn.
+  rows.push({y: String(st.drawYear), tags: a.noFirst ? a.tags : a.drew, apps: a.apps, guar: a.guarPts, split: a.split});
   const cell = (r, prev, key) => {
     const v = r[key]; if (v == null) return "—";
     const d = prev && prev[key] != null ? v - prev[key] : 0;
@@ -1656,7 +1671,7 @@ function promoHtml(sp, a, p){
 }
 
 function projText(a, st){
-  const m = a.model; if (!m) return "—";
+  const m = a.model; if (!m) return a.noFirst ? noFirstText(st, a) : "—";
   const src = a.nextLoaded ? `${nextYear(st)} tags` : `${st.drawYear} tag numbers`;
   if (m.randomOnly){
     if (m.noTags) return `There were no ${ui.res === "R" ? "resident" : "nonresident"} licenses in ${st.drawYear}, so none are projected.`;
@@ -1937,10 +1952,11 @@ function renderStarred(st){
     const id = st.state + ":" + h.code, m = a.model, nt = a.next;
     const tags = `<span class="big">${fmt(nt[0])}</span>` + (s.system === "bonus" && !s.rand && nt[0] ? `<span class="small">${fmt(nt[1])} bonus · ${fmt(nt[2])} random</span>` : s.rand === "hybrid" && nt[2] ? `<span class="small">${fmt(nt[1])} by points · ${fmt(nt[2])} hybrid</span>` : "");
     const guar = a.noTags ? noTagsCell()
+      : a.noFirst ? noFirstCell(st, a)
       : a.allDrew ? `<span class="big">${a.guar ? a.guar[0] : 0}</span><span class="small">everyone drew</span>`
       : a.guarPts != null ? `<span class="big">${a.guarPts}</span><span class="small">points</span>`
       : a.randomOnly ? `<span class="na">${{weighted: "weighted draw", flat: "random draw", hybrid: "hybrid only"}[s.rand] || "random only"}</span>` : `<span class="na">—</span>`;
-    const pGuar = !m ? `<span class="na">—</span>` : m.noTags ? noTagsCell() : m.randomOnly ? `<span class="na">${{weighted: "weighted draw", flat: "random draw", hybrid: "hybrid only"}[s.rand] || "random only"}</span>`
+    const pGuar = !m ? (a.noFirst ? notProjCell(st, a) : `<span class="na">—</span>`) : m.noTags ? noTagsCell() : m.randomOnly ? `<span class="na">${{weighted: "weighted draw", flat: "random draw", hybrid: "hybrid only"}[s.rand] || "random only"}</span>`
       : m.all ? `<span class="big">${m.guarPts}</span><span class="small">all would draw</span>`
       : vol ? `<span class="big">${m.guarPts}</span><span class="small vol" title="${esc(vol)}">points · volatile</span>`
       : `<span class="big">${m.guarPts}</span><span class="small">points</span>`;
