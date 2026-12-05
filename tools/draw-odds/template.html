@@ -861,6 +861,15 @@ const store = {
   get(k, d){ try { const v = localStorage.getItem("drawodds:" + k); return v == null ? d : JSON.parse(v); } catch(e){ return d; } },
   set(k, v){ try { localStorage.setItem("drawodds:" + k, JSON.stringify(v)); return true; } catch(e){ return false; } }
 };
+// View settings (species, the Starred tab, Starred only, the Hide toggles) are kept per state:
+// the Utah and Colorado pages share this browser's storage, and one page's Starred tab opened
+// the other on an empty list. Utah falls back to the older unprefixed keys. Hunters, points
+// (already keyed by state) and residency stay shared.
+const PAGE_ST = (STATES[0] && STATES[0].state) || "";
+const vstore = {
+  get(k, d){ const v = store.get(PAGE_ST + ":" + k, undefined); return v !== undefined ? v : PAGE_ST === "UT" ? store.get(k, d) : d; },
+  set(k, v){ return store.set(PAGE_ST + ":" + k, v); }
+};
 const newId = () => "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
 function loadProfiles(){
@@ -879,20 +888,20 @@ function cleanProfile(p){
 
 const ui = {
   state: store.get("state", STATES[0] && STATES[0].state),
-  species: store.get("species", null),
+  species: vstore.get("species", null),
   res: store.get("res", "R"),
   profiles: loadProfiles(),
   active: store.get("activeProfile", null),
   stars: new Set(store.get("stars", [])),
-  wtypes: new Set(), q: "", onlyRun: false, onlyStar: store.get("onlyStar", false),
-  hidePLO: store.get("hidePLO", false), hideRFW: store.get("hideRFW", false),
+  wtypes: new Set(), q: "", onlyRun: false, onlyStar: vstore.get("onlyStar", false),
+  hidePLO: vstore.get("hidePLO", false), hideRFW: vstore.get("hideRFW", false),
   showTrends: store.get("showTrends", false),   // tag change, point creep, vs projected
   sort: {key:"unit", dir:1},
   filters: {},            // column key -> {min, max} ; "unit" -> {units:[...]}
   open: new Set(), collapsed: new Set(), dsecOpen: new Set(),
   // The "Starred" tab. Remembered, so the page reopens where it was left; a first
   // visit has nothing saved and opens on the first species (LE elk).
-  starView: store.get("starView", false)
+  starView: vstore.get("starView", false)
 };
 if (!ui.profiles.some(p => p.id === ui.active)) ui.active = ui.profiles[0].id;
 let storageOk = true;
@@ -979,8 +988,8 @@ function analyze(h, res, system, light){
   a.randomOnly = system === "bonus" && a.bonusTags === 0 && a.randTags > 0;
   a.topGroup = a.guarPts != null ? rows.filter(r => r[0] >= a.guarPts).reduce((s,r) => s + r[1], 0) : 0;
   if (light) return a;
-  // "Last year's level" only holds while the by-points tags stay the same.
-  a.model = projectModel(h, res, rows, a.next[1], a.next[2], a, !a.nextLoaded || a.next[1] === a.bonusTags);
+  // Next year from this year: "last year's level" is fitted under this year's tags, drawn with next year's.
+  a.model = projectModel(h, res, rows, a.next[1], a.next[2], a);
   a.trend = trend(h, res, system, a);
   return a;
 }
@@ -1022,7 +1031,7 @@ function trend(h, res, system, a){
     const pr = prev.filter(r => r[1] > 0).sort((x, y) => y[0] - x[0]);
     const tot = pr.reduce((s, r) => s + r[2], 0), bon = pr.reduce((s, r) => s + r[3], 0);
     const ref = analyze({rows: {[res]: pr}, quota: {[res]: [tot, bon, tot - bon]}, cpwCut: h.hist[D-1].cpwCut}, res, system, true);
-    const pm = projectModel(h, res, pr, a.bonusTags, a.randTags, ref, true);
+    const pm = projectModel(h, res, pr, a.bonusTags, a.randTags, ref);
     if (pm.guarPts != null && !pm.randomOnly){
       t.projected = pm.guarPts; t.miss = a.guarPts - pm.guarPts; t.dropins = pm.dropins; t.target = pm.target;
     }
@@ -1070,13 +1079,15 @@ function jumperRates(h, res){
 // Project the next draw from `rows` (this hunt's draw for one residency). ref = that draw's
 // analyze() result: under "last" its guaranteed level is the target, and its split group's
 // share drawn sets how the projected split group draws.
-function projectModel(h, res, rows, bonusTags, randTags, ref, sameTags){
+function projectModel(h, res, rows, bonusTags, randTags, ref){
   const pool0 = nextPool(rows), d = jumperRates(h, res);
   const adj = d ? withDropins(pool0, bonusTags, d) : null;
   let pool = adj ? adj.pool : pool0, target = null;
   const pj = projFor(res);
-  if (pj && pj.method === "last" && sameTags && ref && ref.guarPts != null && ref.split && !ref.allDrew && !ref.randomOnly && !ref.noTags){
-    const fit = toTarget(pool, bonusTags, ref.guarPts, ref.splitShare);
+  // The pool is fitted with ref's own by-points tags (last year's level under last year's tags),
+  // then drawn with the tags being projected, so more tags can never raise the result.
+  if (pj && pj.method === "last" && ref && ref.guarPts != null && ref.split && !ref.allDrew && !ref.randomOnly && !ref.noTags){
+    const fit = toTarget(pool, ref.bonusTags, ref.guarPts, ref.splitShare);
     if (fit){ pool = fit; target = ref.guarPts; }
   }
   const m = drawModel(pool, bonusTags, randTags);
@@ -1085,24 +1096,21 @@ function projectModel(h, res, rows, bonusTags, randTags, ref, sameTags){
   return m;
 }
 // Reshape a projected pool so the by-points tags run out one point below `target`, with the
-// split group drawing about share f (last year's). Too high: thin everyone at or above the
-// target. Too low: more applicants at the split level. Returns null if it can't land there
-// exactly (the page then shows the plain projection).
+// split group drawing about share f (last year's). Too many at or above the target: thin them.
+// Never adds applicants (the owner's rule, 2026-12-04: the page shows the data it has): with
+// nobody projected at the split level, or too few at and above it to use the tags, it returns
+// null and the page shows the plain projection.
 function toTarget(pool, bonus, target, f){
   if (!(bonus > 0) || target < 1) return null;
   f = Math.min(0.9, Math.max(0.1, isFinite(f) ? f : 0.5));
   const m = new Map(pool);
   const A = [...m].reduce((s, [p, c]) => s + (p >= target ? c : 0), 0), cS = m.get(target - 1) || 0;
-  let k;
+  if (!(cS > 0) || A + cS <= bonus) return null;
   if (A > bonus){
-    k = cS > 0 ? Math.min(f * cS, bonus / 2) : Math.min(1, bonus / 2);
+    const k = Math.min(f * cS, bonus / 2);
     const s = (bonus - k) / A * (1 - 1e-9);
     for (const [p, c] of m) if (p >= target) m.set(p, c * s);
-  } else if (A + cS <= bonus){
-    k = bonus - A;
-  } else return pool;
-  const n = Math.max(cS, k / f);
-  if (n > cS) m.set(target - 1, n);
+  }
   const out = [...m.entries()].filter(([, c]) => c > 1e-9).sort((x, y) => y[0] - x[0]);
   return drawModel(out, bonus, 0).guarPts === target ? out : null;
 }
@@ -1395,7 +1403,7 @@ function rowHtml(st, sp, h, a, p, inGroup){
   let tags = `<span class="big">${fmt(nt[0])}</span>`;
   // "random" spelled out unless the trend columns are taking the width
   if (sp.system === "bonus" && !sp.rand && nt[0]) tags += `<span class="small">${fmt(nt[1])} bonus · ${fmt(nt[2])} ${ui.showTrends ? "rand." : "random"}</span>`;
-  else if (sp.rand === "hybrid" && nt[2]) tags += `<span class="small">${fmt(nt[1])} by points · ${fmt(nt[2])} hybrid</span>`;
+  else if (sp.rand === "hybrid" && nt[2]) tags += `<span class="small">${fmt(nt[1])} ${ui.showTrends ? "pts" : "by points"} · ${fmt(nt[2])} ${ui.showTrends ? "hyb." : "hybrid"}</span>`;
   if (a.nextLoaded){
     const diff = nt[0] - a.tags;
     tags += `<span class="small">${st.drawYear}: ${fmt(a.tags)}${diff ? ` <span class="${diff > 0 ? "up" : "down"}">${diff > 0 ? "+" : ""}${diff}</span>` : ""}</span>`;
@@ -1481,7 +1489,7 @@ function mineNote(m, p, o){
   if (o >= 1 && !m.randomOnly) return "guaranteed";
   if (!m.randomOnly && p === m.split) return "in split group";
   if (m.rule === "hybrid") return m.randTags > 0 ? (p >= 5 ? `hybrid draw: ${fmt(m.randTags)} tag${m.randTags === 1 ? "" : "s"}, ${fmt(m.eligible)} in it` : "hybrid draw needs 5 pts") : "no hybrid draw";
-  if (m.rule === "weighted") return p < 3 ? "needs 3 points to draw" : `${fmt(p - 2)}× chance of 3 pts`;
+  if (m.rule === "weighted") return p < 3 ? "needs 3 points to draw" : (p === 3 ? "3-point chance" : `${fmt(p - 2)}× chance of 3 pts`);
   if (m.rule === "flat") return `${fmt(m.randTags)} of ${fmt(m.eligible)} applicants`;
   if (m.randTags > 0 && m.entries > 0) return `${fmt(p + 1)} of ${fmt(Math.round(m.entries))} entries`;
   return "no random tags";
@@ -1573,9 +1581,9 @@ function detailHtml(st, sp, h, a, p, ncol){
       <dt>${st.drawYear} season${(h.seasons||[]).length > 1 ? "s" : ""}</dt><dd>${seasons || "—"}</dd>
       <dt>Tags</dt><dd>${tagLine}</dd>
       <dt>${esc(harvYear(sp))} harvest</dt><dd>${!hv ? (sp.harvestByUnit || st.state === "CO" ? "No harvest figure for these units and this season" : "No harvest record for this hunt #")
-        : sp.harvestByUnit ? `${hv[3].toFixed(0)}% · ${fmt(hv[2])} harvested by ${fmt(hv[1])} hunters <span class="na">(CPW's ${esc(harvYear(sp))} harvest survey for unit${/,/.test(h.units || "") ? "s" : ""} ${esc(h.units || h.unit)}, ${sp.harvestAllSeasons ? "all seasons" : "this season"}, all license types combined)</span>`
+        : sp.harvestByUnit ? `${hv[3].toFixed(0)}% · ${fmt(hv[2])} harvested by ${fmt(hv[1])} hunter${hv[1] === 1 ? "" : "s"} <span class="na">(CPW's ${esc(harvYear(sp))} harvest survey for unit${/,/.test(h.units || "") ? "s" : ""} ${esc(h.units || h.unit)}, ${sp.harvestAllSeasons ? "all seasons" : "this season"}, all license types combined)</span>`
         : hv[1] == null ? `${hv[3].toFixed(0)}% of permits filled · ${fmt(hv[2])} harvested on ${fmt(hv[0])} permits`
-        : `${hv[3].toFixed(1)}% · ${fmt(hv[2])} harvested by ${fmt(hv[1])} hunters afield (${fmt(hv[0])} permits)`}</dd>
+        : `${hv[3].toFixed(1)}% · ${fmt(hv[2])} harvested by ${fmt(hv[1])} hunter${hv[1] === 1 ? "" : "s"} afield (${fmt(hv[0])} permits)`}</dd>
       <dt>${N} projection</dt><dd>${projText(a, st)}</dd>
     </dl>${promoHtml(sp, a, p)}</div>
   </div><button type="button" class="d-close" data-close="${esc(h.code)}">Close ▴</button></td></tr>`;
@@ -1681,7 +1689,7 @@ function projText(a, st){
     return rnd || `With ${src}, there's no bonus tag; the only tag goes to the random draw.`;
   }
   if (m.all) return `With ${src}, every returning applicant would draw.`;
-  const g = `${m.guarPts} points should be guaranteed`;
+  const g = `${m.guarPts} point${m.guarPts === 1 ? "" : "s"} should be guaranteed`;
   const di = m.target != null ? ` That's the ${st.drawYear} guaranteed level carried forward: for ${esc(curSpecies().label)} ${ui.res === "R" ? "residents" : "nonresidents"}, last year's level has been closer than the model in past draws.`
     : m.dropins >= 0.5 ? ` That includes about ${fmt(m.dropins)} high-point drop-in${Math.round(m.dropins) === 1 ? "" : "s"}, ${m.method === "E" ? "based on how many this hunt has drawn in past years" : "typical for this species"}.` : "";
   const vol = oneTagNote(a);
@@ -1718,16 +1726,32 @@ function renderExplain(st, sp){
   // Colorado: CPW's draw works differently, so its explanations replace Utah's.
   if (st.state === "CO"){
     const co = {
-      [`${tagYear(st)} tags`]: `Licenses drawn in the ${D} primary draw by adult ${ui.res === "R" ? "residents" : "nonresidents"}, from CPW's draw recap. Colorado caps nonresidents at 20% of a hunt's licenses where it took 6+ resident points, 35% elsewhere, so the Resident and Nonres numbers differ. ${sp.rand === "hybrid" ? `"By points · hybrid" splits off the licenses that went to the hybrid draw. Some licenses are drawn below the split outside the hybrid draw (CPW's recap doesn't say why; group applications are the likely reason). They're in neither number, so the two can add up to less than the total.` : ""}`,
+      [`${tagYear(st)} tags`]: `Licenses drawn in the ${D} primary draw by adult ${ui.res === "R" ? "residents" : "nonresidents"}, from CPW's draw recap. ` +
+        (sp.rand === "hybrid"
+          ? `CPW gives nonresidents up to 20% of a hunt's licenses where it has taken 6+ resident points (a rolling three-year average, from the draws before last), and up to 25% elsewhere; private-land-only and Ranching for Wildlife hunts have no cap. So the Resident and Nonres numbers differ. "By points · hybrid" splits off the licenses that went to the hybrid draw. A few licenses are drawn below the cut-off outside the hybrid draw (CPW's recap doesn't say why; group applications are the likely reason). They're in neither number, so the two can add up to less than the total.`
+          : sp.key === "moose"
+          ? `Nonresidents get a small share of moose licenses, often none in a unit, so the Resident and Nonres numbers differ.`
+          : `CPW allocates 10% of limited sheep and goat licenses to nonresidents (sheep and goat brochure), so most hunts have none for nonresidents.`),
       [`${D} guaranteed at`]: sp.rand === "hybrid"
-        ? `Colorado draws by preference points, top points first. The split group is the lowest point level where anyone drew, the same as CPW's "drawn out at" report, and guaranteed is one point above it (even if nobody held that many). A few applicants above the split still miss: a group application draws at its lowest member's points, so they count as solo hunters with more points would not. If a level's group used the last licenses exactly and nobody below drew, that level is both the split and guaranteed. Hunts in the hybrid draw are the exception: its licenses go at random to applicants with 5+ points below the real cut-off, so there the split is the highest level where under 90% drew.`
+        ? `Colorado draws by preference points, top points first. The split group is CPW's own "drawn out at" level from its draw recap, the lowest point level that drew by points, and guaranteed is one point above it (even if nobody held that many). A few applicants above the split still miss: a group application draws at its lowest member's points, so they count as solo hunters with more points would not. If a level's group used the last licenses exactly and nobody below drew by points, that level is both the split and guaranteed. Licenses won in the hybrid draw land below the split and don't move it.`
         : `Not used for ${esc(sp.short)}: ${sp.rand === "weighted" ? "licenses go by a weighted random draw, not straight by points" : "it's a pure random draw with no points"}.`,
-      [`${D} split group`]: `The point level where licenses ran out: some drew, some didn't. If a level's group used the last licenses exactly, with nobody below drawing, it's that level, and it equals guaranteed.`,
+      [`${D} split group`]: sp.rand === "hybrid"
+        ? `The point level where the licenses by points ran out: some drew, some didn't. If a level's group used the last licenses exactly, with nobody below drawing by points, it's that level, and it equals guaranteed.`
+        : `Not used for ${esc(sp.short)}: there's no point level where licenses run out in a random draw.`,
+      [`${N} projected guaranteed / split`]: sp.rand === "hybrid"
+        ? `Everyone who drew in ${D} is removed, everyone who didn't comes back with one more point, and the same number of new applicants start at 0. The licenses by points (${st.nextTags ? N : D} numbers) are handed out top points down: the split is where they run out, guaranteed is the level above it. Each species also uses whichever projection method has worked best on its past draws; see "About the ${N} projections" below.`
+        : `Not used for ${esc(sp.short)}: a random draw has no guaranteed level.`,
+      [`Tag change`]: st.nextTags
+        ? `Change from ${D} to ${N} licenses, with the change since ${D-1} underneath. Orange means fewer licenses.`
+        : `Change in licenses drawn from ${D-1} to ${D}, with the change since ${D-2} underneath. CPW's draw recaps for earlier years are compared the same way (licenses drawn by adults). A hunt with fewer applicants than licenses can show a drop even if the quota didn't change. For 2024 most species have only CPW's "drawn out at" report, which has no license count. Orange means fewer licenses.`,
+      [`Point creep`]: sp.rand === "hybrid"
+        ? `Change in guaranteed points from ${D-1} to ${D}, with the change since ${D-2} underneath. Orange means more points needed. "New hunt" means it didn't exist in the earlier draws.`
+        : `Not used for ${esc(sp.short)}: a random draw has no guaranteed level.`,
       [`${H} harvest success`]: sp.harvestByUnit
         ? `From CPW's ${H} harvest survey, the newest it has posted. Colorado reports harvest by game management unit and season, not by hunt code, so each hunt shows the harvest and hunters of its season summed over its valid units (antlered harvest for antlered hunts, all harvest for either-sex), with every license type in those units mixed in. Read it as how that area and season hunted, not this exact license. Units where CPW withholds a small sample are left out.`
         : `CPW's bear harvest report gives harvest by unit but not how many hunted, so there's no success rate for Colorado bear.`,
       [`Your ${N} odds`]: sp.rand === "hybrid"
-        ? `Licenses go top points down. On hunts that took 10+ resident points the year before (and have 5+ licenses), up to 20% go instead to the hybrid draw: a random draw among first-choice applicants with 5+ points who didn't draw by points, one chance each. Your odds are 100% above the split, part of the way at it, and the hybrid chance below it (0 under 5 points). The number of hybrid licenses per hunt is CPW's own count from the ${D} draw recap (adults only; CPW's count also includes youth). Most hunts have none.`
+        ? `Licenses go top points down. On hunts that have taken 10+ resident points (CPW uses a rolling three-year average, from the draws before last), up to 20% go instead to the hybrid draw: a random draw among first-choice applicants with 5+ points who didn't draw by points, one chance each. Individual applications only: a group application isn't in it. Your odds are 100% above the split, part of the way at it, and the hybrid chance below it (0 under 5 points). The number of hybrid licenses per hunt is CPW's own count from the ${D} draw recap (adults only; CPW's count also includes youth). Most hunts have none.`
         : sp.rand === "weighted"
         ? `Moose, Rocky Mountain bighorn and goat use weighted points. You need 3 preference points to be in the draw (nobody under 3 drew in ${D}); after that each unsuccessful year adds a weighted point. Enter your total, 3 + weighted points. Your random number is divided by (weighted points + 1), so your chance is that many times a 3-point applicant's. This matched the ${D} draws by weighted points.`
         : `Desert bighorn is a pure random draw: no preference points, everyone who applies has the same chance.`,
@@ -1738,11 +1762,10 @@ function renderExplain(st, sp){
     items.forEach(it => { if (co[it[0]] !== undefined) it[1] = co[it[0]]; });
     items.push([`Valid units`, `Many Colorado licenses are good in several game management units. They're listed under each hunt, from CPW's Chapter W-2 regulations, and the search box finds a hunt by any unit it's valid in. Ranching for Wildlife hunts aren't in W-2, so they show the unit in their code.`]);
     items.push([`Season dates`, `From CPW's ${D} big game and sheep and goat brochures. Where a hunt's own dates can't be read there, it shows the standard dates for its season (the hunt detail says so); check the brochure before you go.`]);
-    items.push([`Coming`, `Colorado replaces the hybrid draw with a split draw starting in 2028.`]);
   }
   if (sp.pooled) items.push([`One pool`, `Limited-entry turkey doesn't split permits between residents and nonresidents: everyone, youth included, draws from the same permits, so the tables count everyone and the Resident and Nonres buttons show the same numbers. Youth get a first pass at 15% of the permits before the main draw, which takes a tag or two from adults; the odds don't model that.`]);
-  if (sp.key === "bear") items.push([`Bear seasons`, `Bear hunts are grouped by season (spring, summer, fall, multi-season) instead of weapon; the season buttons filter them.`]);
-  if (sp.system === "preference") items.push([`Preference points`, `General-season deer gives every tag to the highest point holders, so there's no random half. The ${D} split is the highest level where fewer than 90% drew; group applications blur it slightly.`]);
+  if (sp.key === "bear" && st.state !== "CO") items.push([`Bear seasons`, `Bear hunts are grouped by season (spring, summer, fall, multi-season) instead of weapon; the season buttons filter them.`]);
+  if (sp.system === "preference" && st.state !== "CO") items.push([`Preference points`, `General-season deer gives every tag to the highest point holders, so there's no random half. The ${D} split is the highest level where fewer than 90% drew; group applications blur it slightly.`]);
   // Over-the-counter bear: its own section above this one (the owner preferred one note to a
   // badge on every unit, since most units have one), linking DWR's live unit list and the guidebook.
   const otc = sp.key === "bear" && sp.ho;
@@ -1895,7 +1918,7 @@ $("#filterBar").addEventListener("click", e => {
 
 // ---------- weapon buttons ----------
 // Bear and turkey hunts are grouped by season instead of weapon (wtype = season name).
-const WTYPE_ORDER = ["Archery", "Muzzleloader", "Rifle", "Any method", "Spring", "Summer", "Fall", "Spot and stalk", "Multi-Season", "HAMSS", "Other"];
+const WTYPE_ORDER = ["Archery", "Muzzleloader", "Rifle", "Season choice", "Spring", "Summer", "Fall", "Spot and stalk", "Multi-Season", "HAMSS", "Other"];
 function renderWeaponChips(){
   const present = new Set(curSpecies().hunts.map(h => h.wtype));
   const types = WTYPE_ORDER.filter(w => present.has(w));
@@ -2119,15 +2142,29 @@ function fillSelects(){
   if (!st.species.some(s => s.key === ui.species)) ui.species = st.species[0].key;
   document.querySelectorAll(".seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.res === ui.res)));
   $("#onlyStar").checked = ui.onlyStar; $("#onlyRun").checked = ui.onlyRun;
-  const D = st.drawYear, N = nextYear(st);
-  $("#assume").innerHTML = `<h2>About the ${N} projections</h2><p>The projected guaranteed points, split and odds assume:</p><ul>` +
-    `<li>Everyone who applied for a hunt in ${D} and didn't draw applies for the same hunt in ${N}, with one more point.</li>` +
-    dropinNote(st, D) +
-    `<li>The number of new applicants at 0 points is the same as in ${D}.</li>` +
-    `<li>${st.nextTags ? `Tag numbers are the released ${N} numbers.` : `Tag numbers stay at ${D} levels until the ${N} numbers are released.`}</li></ul>` +
-    dropinSummary(N) + dropinAllSpecies(st) +
-    `<p>When the top point group is bigger than the bonus tags, only some of that group draws, so guaranteed is shown as their points + 1. Example: 10 people at 25 points and 8 bonus tags means 8 of the 10 draw, and guaranteed shows 26, even if nobody holds 26 yet. The same rule applies to the ${D} guaranteed column.</p>` +
-    `<p>Real pools move. Hunts that gain tags or look easier tend to pull applicants in, and hunts that creep tend to lose them. Treat the projections as a starting point, not a guarantee.</p>`;
+  const D = st.drawYear, N = nextYear(st), sp = curSpecies(), co = st.state === "CO";
+  const tagsLi = `<li>${st.nextTags ? `${co ? "License" : "Tag"} numbers are the released ${N} numbers.` : `${co ? "License" : "Tag"} numbers stay at ${D} levels until the ${N} numbers are released.`}</li>`;
+  const realPools = `<p>Real pools move. Hunts that gain ${co ? "licenses" : "tags"} or look easier tend to pull applicants in, and hunts that creep tend to lose them. Treat the projections as a starting point, not a guarantee.</p>`;
+  if (co && sp.rand === "flat"){
+    // Desert bighorn: no points, so nothing carries forward but the number of applicants.
+    $("#assume").innerHTML = `<h2>About the ${N} projections</h2><p>The projected odds assume:</p><ul>` +
+      `<li>The same number of people apply as in ${D}. With no points, it doesn't matter who: everyone has the same chance.</li>` + tagsLi + `</ul>` +
+      dropinSummary(N) + realPools;
+  } else if (co && sp.rand === "weighted"){
+    $("#assume").innerHTML = `<h2>About the ${N} projections</h2><p>The projected odds assume:</p><ul>` +
+      `<li>Everyone who applied for a hunt in ${D} and didn't draw applies for the same hunt in ${N}, with one more point (a weighted point once they have 3).</li>` +
+      `<li>The number of new applicants at 0 points is the same as in ${D}.</li>` + tagsLi + `</ul>` +
+      dropinSummary(N) + realPools;
+  } else {
+    const lic = co ? "licenses by points" : "bonus tags";
+    $("#assume").innerHTML = `<h2>About the ${N} projections</h2><p>The projected guaranteed points, split and odds assume:</p><ul>` +
+      `<li>Everyone who applied for a hunt in ${D} and didn't draw applies for the same hunt in ${N}, with one more point.</li>` +
+      dropinNote(st, D) +
+      `<li>The number of new applicants at 0 points is the same as in ${D}.</li>` + tagsLi + `</ul>` +
+      dropinSummary(N) + dropinAllSpecies(st) +
+      `<p>When the top point group is bigger than the ${lic}, only some of that group draws, so guaranteed is shown as their points + 1. Example: 10 people at 25 points and 8 ${lic} means 8 of the 10 draw, and guaranteed shows 26, even if nobody holds 26 yet. The same rule applies to the ${D} guaranteed column.</p>` +
+      realPools;
+  }
   const src = st.sources || {};
   // Which tags the projections use: a note at the bottom, not in the intro.
   const tagNote = st.nextTags ? `Projections use the released ${nextYear(st)} tag numbers. ` : `${nextYear(st)} tag numbers aren't out yet, so projections use ${st.drawYear} tags. `;
@@ -2137,7 +2174,12 @@ function fillSelects(){
     ` Your hunters and points stay in this browser. Clicks on the app links are counted anonymously: which link and when, nothing else.`;
 }
 function dropinNote(st, D){
-  return `<li>Nobody leaves a hunt; new people do join it (see drop-in applicants below).</li>`;
+  if (st.state !== "CO") return `<li>Nobody leaves a hunt; new people do join it (see drop-in applicants below).</li>`;
+  // Colorado: depends on the projection method this species and residency uses.
+  const pj = projFor(ui.res), m = pj && pj.method;
+  if (m === "species" || m === "E") return `<li>Nobody leaves a hunt; high-point applicants do jump in from elsewhere (see how the projections are made, below).</li>`;
+  if (m === "last") return `<li>The guaranteed level stays at ${D}'s, where the projected applicants can land there (see how the projections are made, below).</li>`;
+  return `<li>Nobody leaves or joins a hunt.</li>`;
 }
 // Colorado: the method each species uses (build: choose_projection) and the backtest behind it.
 const PROJ_NAMES = {species: "Species jumper rate", E: "This hunt's own jumpers", last: "Last year's level", plain: "No jumpers"};
@@ -2148,7 +2190,9 @@ function coProjSummary(st, N){
     <li><b>${PROJ_NAMES.E}:</b> the same, but based on how many this hunt has drawn in past years, pulled toward the species rate where it has little history. Some units draw jumpers year after year.</li>
     <li><b>${PROJ_NAMES.last}:</b> next year's guaranteed is this year's. The split and odds are fitted to land on it.</li>
     <li><b>${PROJ_NAMES.plain}:</b> last year's applicants carried forward, nothing added.</li></ul>`;
-  if (!pj) return `<p><b>How the ${N} projections are made.</b> ${esc(sp.label)} has no guaranteed level (licenses go by ${sp.rand === "weighted" ? "a weighted" : "a pure"} random draw), so the projection carries last year's applicants forward with one more point and works out each point level's odds from that.</p>`;
+  if (!pj) return sp.rand === "flat"
+    ? `<p><b>How the ${N} projections are made.</b> ${esc(sp.label)} is a pure random draw with no points, so the projection is simply the licenses against last year's number of applicants.</p>`
+    : `<p><b>How the ${N} projections are made.</b> ${esc(sp.label)} has no guaranteed level (licenses go by a weighted random draw), so the projection carries last year's applicants forward with one more point and works out each point level's odds from that.</p>`;
   return head + `<p>For ${esc(sp.label)} ${who} that's <b>${PROJ_NAMES[pj.method]}</b>. It missed the guaranteed points by ${pj.mae[pj.method].toFixed(2)} on average over the ${pj.years} draws (${fmt(pj.n)} hunt-years). Nonresident tables have few licenses, so a couple of unexpected applicants moves the level, and no method gets them much closer than about a point.</p>`;
 }
 function coProjAll(st){
@@ -2204,16 +2248,16 @@ document.querySelectorAll(".assume-more").forEach(b => b.onclick = () => {
   if (!open) w.scrollIntoView({block: "nearest"});
 });
 $("#speciesTabs").addEventListener("click", e => {
-  if (e.target.closest("[data-starview]")){ ui.starView = true; store.set("starView", true); closeFilter(false); render(); return; }
+  if (e.target.closest("[data-starview]")){ ui.starView = true; vstore.set("starView", true); closeFilter(false); render(); return; }
   const b = e.target.closest("[data-species]"); if (!b) return;
-  ui.starView = false; store.set("starView", false);
-  ui.species = b.dataset.species; store.set("species", ui.species); resetView(); fillSelects(); render();
+  ui.starView = false; vstore.set("starView", false);
+  ui.species = b.dataset.species; vstore.set("species", ui.species); resetView(); fillSelects(); render();
 });
 $("#q").oninput = e => { ui.q = e.target.value; render(); };
 $("#onlyRun").onchange = e => { ui.onlyRun = e.target.checked; render(); };
-$("#onlyStar").onchange = e => { ui.onlyStar = e.target.checked; store.set("onlyStar", ui.onlyStar); render(); };
-$("#hidePLO").onchange = e => { ui.hidePLO = e.target.checked; store.set("hidePLO", ui.hidePLO); render(); };
-$("#hideRFW").onchange = e => { ui.hideRFW = e.target.checked; store.set("hideRFW", ui.hideRFW); render(); };
+$("#onlyStar").onchange = e => { ui.onlyStar = e.target.checked; vstore.set("onlyStar", ui.onlyStar); render(); };
+$("#hidePLO").onchange = e => { ui.hidePLO = e.target.checked; vstore.set("hidePLO", ui.hidePLO); render(); };
+$("#hideRFW").onchange = e => { ui.hideRFW = e.target.checked; vstore.set("hideRFW", ui.hideRFW); render(); };
 // "Show/Hide trend columns" in the summary line (re-rendered, so delegated).
 $("#summary").addEventListener("click", e => {
   if (!e.target.closest("[data-trends]")) return;
@@ -2316,9 +2360,9 @@ $("#starBody").addEventListener("click", e => {
   if (s){ ui.stars.delete(s.dataset.star); store.set("stars", [...ui.stars]); render(); return; }
   const tr = e.target.closest("tr.srow"); if (!tr) return;
   const code = tr.dataset.code;
-  ui.starView = false; store.set("starView", false);
-  ui.species = tr.dataset.sp; store.set("species", ui.species);
-  resetView(); ui.q = ""; $("#q").value = ""; ui.onlyRun = false; ui.onlyStar = false; store.set("onlyStar", false); ui.filters = {};
+  ui.starView = false; vstore.set("starView", false);
+  ui.species = tr.dataset.sp; vstore.set("species", ui.species);
+  resetView(); ui.q = ""; $("#q").value = ""; ui.onlyRun = false; ui.onlyStar = false; vstore.set("onlyStar", false); ui.filters = {};
   ui.open.add(code); fillSelects(); render();
   const row = document.querySelector(`#tbody tr.row[data-code="${CSS.escape(code)}"]`);
   if (row){ row.scrollIntoView({block: "start"}); row.focus({preventScroll: true}); }

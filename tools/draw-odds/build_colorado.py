@@ -225,6 +225,42 @@ def verify_recap(hunts, quirks=None):
     return bad
 
 
+def parse_cutoffs(path):
+    """{code: [adult resident label, adult nonresident label]} from a Draw Recap PDF's "Drawn
+    Out At" box, e.g. ["25 Pref Points", "26 Pref Points"], "Choice 2", "None Drawn", "No Apps".
+    That's CPW's own preference cut-off; on hybrid hunts the draws below it are the hybrid draw's
+    (2026-12-04: 11 hunts where the 90% rule missed it). The box's text comes out of order, so
+    this reads it as a table: under the "Drawn Out At ... Res NonRes ..." header row, the next
+    row holds adult Res and NonRes in the columns of its first "Res" and "NonRes" (column 1-2
+    in 2026, 3-4 in 2022-2025)."""
+    import pdfplumber
+    out = {}
+    with pdfplumber.open(path) as pdf:
+        for page in pdf.pages:
+            text = page.extract_text() or ""
+            if "Drawn Out At" not in text:
+                continue
+            body = [l.strip() for l in text.splitlines() if not HEADER.match(l.strip())]
+            first = body[0].split() if body else []
+            if not first or not all(START.match(c) for c in first):
+                continue
+            rows = [[re.sub(r"\s+", " ", c or "").strip() for c in r] for t in page.extract_tables() for r in t]
+            for i, r in enumerate(rows[:-1]):
+                if r and "Drawn Out At" in r[0] and "Res" in r:
+                    j = r.index("Res")
+                    if len(rows[i + 1]) > j + 1:
+                        for code in first:
+                            out[code] = rows[i + 1][j:j + 2]
+                    break
+    return out
+
+
+def cutoff_points(label):
+    """"25 Pref Points" -> 25; anything else (Choice 2, Leftover, None Drawn, No Apps) -> None."""
+    m = re.match(r"(\d+) Pref Points$", label or "")
+    return int(m.group(1)) if m else None
+
+
 # --------------------------------------------------------------------------- drawn out
 DO_CODE = re.compile(r"\b([A-Z]{2}[A-Z0-9]{3}[A-Z]\d[A-Z])\b")
 
@@ -346,6 +382,13 @@ def main():
             print(f"  downloading {key} {year} {kind} ...")
             download_share(url, pdf)
         sources[f"{key}_{year}_{kind}"] = url
+        # CPW's "Drawn Out At" cut-offs (preference species): a separate pass and cache, since
+        # the recap tables are parsed from text and this box only reads right as a table.
+        cut = RAW / f"colorado_{key}_{year}_cutoff.json"
+        if kind == "recap" and key not in WEIGHTED and key != "desert-bighorn" and (a.reparse or not cut.exists()):
+            data = parse_cutoffs(pdf)
+            cut.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+            print(f"  parsed {key} {year} cut-offs: {len(data)} hunt codes")
         if out.exists() and not a.reparse:
             continue
         if kind == "recap":
@@ -744,7 +787,7 @@ SPECIES = [  # key, label, short, rand rule, icon
     ("goat", "Mountain Goat (billy and either-sex)", "Mtn Goat", "weighted", "img/drawodds-goat.png"),
     ("bear", "Black Bear (limited draw)", "Bear", "hybrid", "img/drawodds-bear.png"),
 ]
-METHOD = {"A": "Archery", "M": "Muzzleloader", "R": "Rifle", "X": "Any method"}
+METHOD = {"A": "Archery", "M": "Muzzleloader", "R": "Rifle", "X": "Season choice"}   # X: CPW's "season choice"
 ORD = {"1": "1st", "2": "2nd", "3": "3rd", "4": "4th", "5": "5th", "6": "6th"}
 
 
@@ -753,9 +796,10 @@ def season_label(code):
     if s == "O":
         return m if m in ("Archery", "Muzzleloader") else f"{ORD.get(n, n)} rifle" if m == "Rifle" else m
     pre = {"P": "Private land", "E": "Early", "L": "Late", "S": "Special", "V": "Nonresident",
-           "W": "Ranching for Wildlife", "J": "Ranching for Wildlife", "U": "Unlimited"}.get(s, s)
-    num = f" {ORD.get(n, n)}" if s == "P" and m == "Rifle" else ""
-    return f"{pre}{num} {m.lower()}"
+           "W": "Ranching for Wildlife", "J": "Ranching for Wildlife", "U": "Unlimited",
+           "G": "Fire-affected"}.get(s, s)
+    # P1-P6 only number a unit's private-land hunts (E-F-007-P5-R isn't a 5th season), so no ordinal.
+    return f"{pre} {m.lower()}"
 
 
 def hunt_notes(code, choice2):
@@ -850,6 +894,25 @@ def set_hybrid(rows, cpw_count):
     return {k: (per_res[k], below[k]) for k in keys}
 
 
+def apply_cutoff(rows, labels, cpw_count):
+    """Hybrid hunt-years with CPW's printed cut-off: draws at or above it are by points (r[3]),
+    draws below it at 5+ points are the hybrid draw's, and any other below-cut draw is neither.
+    Returns {res: hybrid tags} (adults; capped at CPW's count, which includes youth), or None
+    if the cut-off isn't a point level for either residency (the 90% rule is used instead).
+    The page then finds the split from r[3] (cpwCut), like CPW's own "drawn out at" rule."""
+    cuts = {res: cutoff_points(l) for res, l in zip(("R", "N"), labels or [])}
+    if all(c is None for c in cuts.values()):
+        return None
+    cand = {}
+    for res, rs in rows.items():
+        c = cuts.get(res)
+        for r in rs:
+            r[3] = r[2] if c is None or r[0] >= c else 0
+        cand[res] = sum(r[2] for r in rs if c is not None and r[0] < c and r[0] >= 5)
+    keys = list(rows)
+    return dict(zip(keys, _spread(min(cpw_count or 0, sum(cand.values())), [cand[k] for k in keys])))
+
+
 PROJ_K = 10   # shrink weight (by-points tags) pulling a hunt's own jumper rate toward the species rate
 
 
@@ -924,8 +987,9 @@ def choose_projection(species, draw_year):
                         continue
                     # By-points tags as the page counts them (quota[1] = tags - below): the draws
                     # at and above the split. Below-split draws (groups, hybrid) aren't by points.
-                    si = split_index([(r[0], r[1], r[2]) for r in cur], cpw=cut.get(y, False))
-                    bonus = sum(r[2] for i, r in enumerate(cur) if si is None or i <= si)
+                    c = cut.get(y, False)    # CPW's rule reads by-points draws (r[3]; = r[2] w/o hybrid)
+                    si = split_index([(r[0], r[1], r[3] if c else r[2]) for r in cur], cpw=c)
+                    bonus = sum((r[3] if c else r[2]) for i, r in enumerate(cur) if si is None or i <= si)
                     act = U._actual_guar(cur, rule(y))
                     if bonus <= 0 or act is None:
                         continue
@@ -994,6 +1058,24 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
                     rec = {res: drawnout_record(v[res]) for res in ("R", "N")}
                     if rec["R"] or rec["N"]:
                         outs.setdefault(code, {})[str(y)] = rec
+        cutoffs = {}
+        for y in (*hist_years, year):
+            f = RAW / f"colorado_{key}_{y}_cutoff.json"
+            if f.exists():
+                cutoffs[y] = json.loads(f.read_text(encoding="utf-8"))
+
+        def split_rows(code, y, rws, x):
+            """Mark by-points vs hybrid draws in rws for hunt-year (code, y). Returns
+            ({res: (hybrid tags, draws below the split)}, cpwCut): CPW's cut-off when the hunt had a hybrid
+            draw and the recap prints one, else set_hybrid's 90% rule; no hybrid draw: cpwCut."""
+            n = (x.get("hybrid") or [0, 0])[1]
+            if not n:
+                return {k: (0, 0) for k in rws}, True
+            hc = apply_cutoff(rws, cutoffs.get(y, {}).get(code), n)
+            if hc is not None:
+                return {k: (hc[k], sum(r[2] - r[3] for r in rws[k])) for k in rws}, True
+            return set_hybrid(rws, n), False
+
         hunts = []
         for code, x in cur.items():
             if "+" in code or code[1] not in "ME" or code[5] == "K" or not x.get("drawn"):
@@ -1003,15 +1085,15 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
                 continue
             drawn = x["drawn"]
             quota = {}
-            hyb = set_hybrid(rows, (x.get("hybrid") or [0, 0])[1]) if rule == "hybrid" else {}
+            hyb, cut_rule = split_rows(code, year, rows, x) if rule == "hybrid" else (None, False)
             for res, ri in (("R", 2), ("N", 3)):
                 tags = drawn[ri]
                 if rule == "hybrid":
-                    # By points: the draws at and above the split (top-down). Hybrid: CPW's
-                    # count. Other draws below the split (group applications) are neither:
-                    # no single applicant below the split can count on them, and counting
-                    # them as by-points tags pushed the model's split too low (2026 elk:
-                    # guaranteed reproduced 365/449 that way vs 429/449 this way).
+                    # By points: the draws at and above the split (r[3]). Hybrid: CPW's count.
+                    # Other draws below the split (group applications) are neither: no single
+                    # applicant below the split can count on them, and counting them as
+                    # by-points tags pushed the model's split too low (2026 elk: guaranteed
+                    # reproduced 365/449 that way vs 429/449 this way).
                     hy, below = hyb[res]
                     hy = min(hy, tags)
                     quota[res] = [tags, max(0, tags - below), hy]
@@ -1027,7 +1109,7 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
                 "units": units.get(code) or sg.get(code) or unit_no,
                 "weapon": season_label(code),
                 "seasons": [],
-                "wtype": METHOD.get(code[7], "Other"),     # Archery / Muzzleloader / Rifle / Any method
+                "wtype": METHOD.get(code[7], "Other"),     # Archery / Muzzleloader / Rifle / Season choice
                 "notes": hunt_notes(code, choice2),
                 "map": "",
                 "quota": quota,
@@ -1035,18 +1117,17 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
                 "plo": code[5] == "P",
                 "rfw": code[5] in "WJ",
             }
-            # cpwCut: no hybrid draw that year, so the split is CPW's lowest level drawn
-            # (split_index). The page's analyze() reads the same flag.
-            if rule == "hybrid" and not (x.get("hybrid") or [0, 0])[1]:
+            # cpwCut: the split is the lowest level drawn by points (r[3]), CPW's own "drawn out
+            # at" rule: no hybrid draw that year, or CPW's printed cut-off placed the hybrid
+            # draws. The page's analyze() reads the same flag.
+            if cut_rule:
                 h["cpwCut"] = True
             hh = {}
             for y, hx in hist.get(code, {}).items():
                 if hx.get("rows"):
                     hh[y] = {"R": point_rows(hx, 0, rule), "N": point_rows(hx, 1, rule)}
-                    if rule == "hybrid":
-                        set_hybrid(hh[y], (hx.get("hybrid") or [0, 0])[1])
-                        if not (hx.get("hybrid") or [0, 0])[1]:
-                            hh[y]["cpwCut"] = True
+                    if rule == "hybrid" and split_rows(code, int(y), hh[y], hx)[1]:
+                        hh[y]["cpwCut"] = True
             for y, rec in outs.get(code, {}).items():
                 hh[y] = {"R": [], "N": [], "out": rec}     # guaranteed/split only (no applicants)
             if hh:
