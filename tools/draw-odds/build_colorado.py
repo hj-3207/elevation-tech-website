@@ -261,6 +261,21 @@ def cutoff_points(label):
     return int(m.group(1)) if m else None
 
 
+def cutoff_kind(label):
+    """What CPW's "Drawn Out At" label says for one residency: ("pts", n) a point cut-off;
+    ("left",) licenses reached 2nd+ choices or were left over ("Choice N", "Leftover"), so every
+    1st choice could draw; ("none",) nobody drew by points ("None Drawn"); None: no applicants
+    or no label."""
+    n = cutoff_points(label)
+    if n is not None:
+        return ("pts", n)
+    if re.match(r"(Choice \d+|Leftover)$", label or ""):
+        return ("left",)
+    if label == "None Drawn":
+        return ("none",)
+    return None
+
+
 # --------------------------------------------------------------------------- drawn out
 DO_CODE = re.compile(r"\b([A-Z]{2}[A-Z0-9]{3}[A-Z]\d[A-Z])\b")
 
@@ -430,7 +445,8 @@ BROCHURES = {
 }
 _MON = r"(?:Jan|Feb|March|Mar|April|Apr|May|June|July|Aug|Sept|Oct|Nov|Dec)\.?"
 _DATE = rf"{_MON} \d{{1,2}}\s?[–-]\s?(?:{_MON} )?\d{{1,2}}"
-_SEX = r"(?:New\s+)?(?:\d+\s+)?(?:Either|Bull|Cow|Buck|Doe|Antlered|Antlerless|Ram|Ewe|Billy|Nanny|Male|Female|Either-sex|Any)?"
+# "Early Buck", "Late Buck", "Early Either": wilderness early rifle, private-land late (2026-12-05).
+_SEX = r"(?:New\s+)?(?:\d+\s+)?(?:(?:Early|Late)\s+)?(?:Either|Bull|Cow|Buck|Doe|Antlered|Antlerless|Ram|Ewe|Billy|Nanny|Male|Female|Either-sex|Any)?"
 _ROWD = re.compile(rf"({_DATE})\s+{_SEX}\s*\+?\s*([A-Z]-[A-Z]-[A-Z0-9]{{3}}-[A-Z]\d-[A-Z])")
 # Moose "season choice" (X) rows print three windows: archery, muzzleloader, rifle.
 _ROW3 = re.compile(rf"({_DATE})\s+({_DATE})\s+({_DATE})\s+{_SEX}\s*([A-Z]-[A-Z]-[A-Z0-9]{{3}}-[A-Z]\d-X)")
@@ -449,7 +465,10 @@ def _iso(text, year):
         return None
     m1, d1 = _MONTHS[m.group(1)[:3]], int(m.group(2))
     m2, d2 = (_MONTHS[m.group(3)[:3]] if m.group(3) else m1), int(m.group(4))
-    return [f"{year}-{m1:02d}-{d1:02d}", f"{year + 1 if m2 < m1 else year}-{m2:02d}-{d2:02d}"]
+    # The license year's seasons run from August into the next winter: a January-March opener
+    # is next year's (late elk EM020L2R, RFW cow and sheep hunts: Jan. 2027, not Jan. 2026).
+    y1 = year + 1 if m1 <= 3 else year
+    return [f"{y1}-{m1:02d}-{d1:02d}", f"{y1 + 1 if m2 < m1 else y1}-{m2:02d}-{d2:02d}"]
 
 
 def parse_brochure_dates(path, year):
@@ -807,7 +826,9 @@ def hunt_notes(code, choice2):
     if code[5] == "P":
         notes.append(["Private land only", "Valid only on private land in these units. You need permission from a landowner before you apply."])
     if code[5] in "WJ":
-        notes.append(["Ranching for Wildlife", "Ranching for Wildlife: a hunt on a specific private ranch, for Colorado residents only."])
+        # "RFW": the row already reads "Ranching for Wildlife rifle"; the long badge repeated it
+        # and widened the Hunt column past 1,400 px with the trend columns on (2026-12-05).
+        notes.append(["RFW", "Ranching for Wildlife: a hunt on a specific private ranch, for Colorado residents only."])
     if code[5] == "V":
         notes.append(["Nonresident only", "A limited license for nonresidents only."])
     if choice2:
@@ -897,15 +918,18 @@ def set_hybrid(rows, cpw_count):
 def apply_cutoff(rows, labels, cpw_count):
     """Hybrid hunt-years with CPW's printed cut-off: draws at or above it are by points (r[3]),
     draws below it at 5+ points are the hybrid draw's, and any other below-cut draw is neither.
-    Returns {res: hybrid tags} (adults; capped at CPW's count, which includes youth), or None
-    if the cut-off isn't a point level for either residency (the 90% rule is used instead).
-    The page then finds the split from r[3] (cpwCut), like CPW's own "drawn out at" rule."""
-    cuts = {res: cutoff_points(l) for res, l in zip(("R", "N"), labels or [])}
-    if all(c is None for c in cuts.values()):
+    "None Drawn" for a residency: none of its draws were by points, so its 5+ point draws are the
+    hybrid draw's (EE001O1A nonresidents 2026: one 8-point hybrid license). "Choice N" or
+    "Leftover": every draw is by points. Returns {res: hybrid tags} (adults; capped at CPW's
+    count, which includes youth), or None if neither residency has a label (the 90% rule is
+    used instead). The page then finds the split from r[3] (cpwCut), like CPW's own rule."""
+    kinds = {res: cutoff_kind(l) for res, l in zip(("R", "N"), labels or [])}
+    if all(k is None for k in kinds.values()):
         return None
     cand = {}
     for res, rs in rows.items():
-        c = cuts.get(res)
+        k = kinds.get(res)
+        c = k[1] if k and k[0] == "pts" else (10 ** 6 if k and k[0] == "none" else None)
         for r in rs:
             r[3] = r[2] if c is None or r[0] >= c else 0
         cand[res] = sum(r[2] for r in rs if c is not None and r[0] < c and r[0] >= 5)
@@ -917,15 +941,18 @@ PROJ_K = 10   # shrink weight (by-points tags) pulling a hunt's own jumper rate 
 
 
 def choose_projection(species, draw_year):
-    """Pick each preference species' next-year projection method per residency by a strict
-    forecast: project each year only from earlier years (hunts competitive the year before),
-    score the average miss in guaranteed points, keep the best. Methods:
-      species  one jumper rate per by-points tag for the species (fit_dropins' d)
+    """Pick each preference species' jumper method per residency by a strict forecast: project
+    each year only from earlier years (hunts competitive the year before), score the average
+    miss in guaranteed points, keep the best. Every method is the same draw (2026's winners
+    out, everyone else back with +1 point, the same number of new 0-point applicants); they
+    differ only in the high-point jumpers added:
+      species  one jumper rate per by-points tag for the species
       E        each hunt's own jumper history, shrunk toward the species rate (PROJ_K)
-      last     next year's guaranteed = this year's (the page fits its pool to that level)
       plain    no jumpers
-    Writes sp["proj"][res] = {method, d (fallback/base rates), mae per method, n, years} and,
-    when E wins, h["jd"][res] = the hunt's own rates. Tested 2026-12-01 (tools/draw-odds/CLAUDE.md)."""
+    ("Last year's level", next year's guaranteed = this year's, was dropped 2026-12-05 at the
+    owner's request: the page always shows the draw itself.)
+    Writes sp["proj"][res] = {method, d (base rates), mae per method, n, years} and, when E
+    wins, h["jd"][res] = the hunt's own rates. Tested 2026-12-01 (tools/draw-odds/CLAUDE.md)."""
     import build_utah as U
 
     def competitive(rows):
@@ -969,13 +996,18 @@ def choose_projection(species, draw_year):
         for res in ("R", "N"):
             samples = []
             for h in sp["hunts"]:
+                # 2022 tables CPW shared between codes are left out: each code's pool is the sum.
                 years = {int(y): t[res] for y, t in (h.get("hist") or {}).items()
-                         if isinstance(t, dict) and t.get(res) and not t.get("out")}
+                         if isinstance(t, dict) and t.get(res) and not t.get("out") and not t.get("shared")}
                 years[draw_year] = h["rows"][res]
                 # Which hunt-years use CPW's lowest-level rule (no hybrid draw; see split_index).
                 # For those, build_utah's "bonus" branch is that rule: by-points draws = all draws.
                 cut = {int(y): bool(t.get("cpwCut")) for y, t in (h.get("hist") or {}).items() if isinstance(t, dict)}
                 cut[draw_year] = bool(h.get("cpwCut"))
+                # Licenses reached 2nd choice or were left over: guaranteed 0 (as the page shows).
+                left = {int(y) for y, t in (h.get("hist") or {}).items() if isinstance(t, dict) and res in (t.get("leftover") or {})}
+                if res in (h.get("leftover") or {}):
+                    left.add(draw_year)
                 rule = lambda y: "bonus" if cut.get(y) else sp["system"]
                 for y in sorted(years):
                     prev, cur = years.get(y - 1), years[y]
@@ -990,38 +1022,33 @@ def choose_projection(species, draw_year):
                     c = cut.get(y, False)    # CPW's rule reads by-points draws (r[3]; = r[2] w/o hybrid)
                     si = split_index([(r[0], r[1], r[3] if c else r[2]) for r in cur], cpw=c)
                     bonus = sum((r[3] if c else r[2]) for i, r in enumerate(cur) if si is None or i <= si)
-                    act = U._actual_guar(cur, rule(y))
+                    act = 0 if y in left else U._actual_guar(cur, rule(y))
                     if bonus <= 0 or act is None:
                         continue
-                    # "last" only where the page could use it: the year before had draws.
-                    last = U._actual_guar(prev, rule(y - 1)) if any(r[2] > 0 for r in prev) else None
-                    s = {"code": h["code"], "y": y, "prev": prev, "cur": cur, "bonus": bonus, "act": act,
-                         "last": last}
+                    s = {"code": h["code"], "y": y, "prev": prev, "cur": cur, "bonus": bonus, "act": act}
                     s["ex"] = extras(s)
                     samples.append(s)
             years = sorted({s["y"] for s in samples})
-            err = {"species": [], "E": [], "last": [], "plain": []}
+            err = {"species": [], "E": [], "plain": []}
             for y in years[1:]:                      # needs at least one earlier year to train on
                 dsp, byh = rates([s for s in samples if s["y"] < y])
                 for s in samples:
-                    if s["y"] != y or s["last"] is None:
+                    if s["y"] != y:
                         continue
                     pool = U._next_pool(s["prev"])
                     g = lambda d: U._bonus_round(U._with_dropins(pool, s["bonus"], d), s["bonus"])[0]
                     err["plain"].append(s["act"] - U._bonus_round(pool, s["bonus"])[0])
                     err["species"].append(s["act"] - g(dsp))
                     err["E"].append(s["act"] - g(own(byh, s["code"], dsp)))
-                    err["last"].append(s["act"] - s["last"])
             if not err["plain"]:
                 continue
             mae = {k: round(sum(abs(x) for x in v) / len(v), 3) for k, v in err.items()}
             bias = {k: round(sum(v) / len(v), 2) for k, v in err.items()}
-            # Lowest average miss; ties go to the modelled methods.
-            method = min(["E", "species", "plain", "last"], key=lambda k: mae[k])
+            # Lowest average miss; ties go to fewer assumptions (plain, then species, then E).
+            method = min(["plain", "species", "E"], key=lambda k: mae[k])
             dsp, byh = rates(samples)
-            # d: the species rate the page adds (E: the base for hunts with no history of their own;
-            # last: used only where last year's level can't be applied, e.g. everyone drew).
-            use_d = method in ("E", "species") or (method == "last" and mae["species"] < mae["plain"])
+            # d: the species rate the page adds (E: the base for hunts with no history of their own).
+            use_d = method in ("E", "species")
             sp["proj"][res] = {"method": method, "d": [round(x, 4) for x in dsp] if use_d else None,
                                "mae": mae, "bias": bias, "n": len(err["plain"]), "years": f"{years[1]}–{years[-1]}"}
             if method == "E":
@@ -1046,8 +1073,10 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
             f = RAW / f"colorado_{key}_{y}_recap.json"
             if f.exists():
                 for k, x in json.loads(f.read_text(encoding="utf-8")).items():
-                    for code in k.split("+"):      # 2022 combined hunts: same table for each code
-                        hist.setdefault(code, {})[str(y)] = x
+                    # 2022 combined hunts: CPW printed one table for several codes. Each code gets
+                    # it, marked "shared" (the page says so; the backtest leaves those years out).
+                    for code in k.split("+"):
+                        hist.setdefault(code, {})[str(y)] = (x, k.split("+") if "+" in k else None)
                 continue
             # No recap that year (2024 for most species): CPW's "Drawn Out At" report gives
             # the guaranteed level and split, not applicants. Only meaningful for the
@@ -1063,6 +1092,16 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
             f = RAW / f"colorado_{key}_{y}_cutoff.json"
             if f.exists():
                 cutoffs[y] = json.loads(f.read_text(encoding="utf-8"))
+
+        def leftover(code, y, rws):
+            """{res: CPW's label} where it says the licenses reached 2nd+ choices or were left
+            over ("Choice 2", "Leftover") and that residency drew: every 1st choice could draw,
+            so guaranteed is 0 (the owner's call, 2026-12-05), even where a few 0-point 1st
+            choices missed (likely group applications; EM007O2R 2026: 194 of 200).
+            Stored compactly as {res: n}: n = the choice it reached (2-4), 0 = "Leftover"."""
+            labels = cutoffs.get(y, {}).get(code) or []
+            return {res: int(l.split()[1]) if l.startswith("Choice") else 0 for res, l in zip(("R", "N"), labels)
+                    if cutoff_kind(l) == ("left",) and any(r[2] > 0 for r in rws.get(res, []))}
 
         def split_rows(code, y, rws, x):
             """Mark by-points vs hybrid draws in rws for hunt-year (code, y). Returns
@@ -1122,12 +1161,18 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
             # draws. The page's analyze() reads the same flag.
             if cut_rule:
                 h["cpwCut"] = True
+            if rule == "hybrid" and leftover(code, year, rows):
+                h["leftover"] = leftover(code, year, rows)
             hh = {}
-            for y, hx in hist.get(code, {}).items():
+            for y, (hx, shared) in hist.get(code, {}).items():
                 if hx.get("rows"):
                     hh[y] = {"R": point_rows(hx, 0, rule), "N": point_rows(hx, 1, rule)}
                     if rule == "hybrid" and split_rows(code, int(y), hh[y], hx)[1]:
                         hh[y]["cpwCut"] = True
+                    if rule == "hybrid" and leftover(code, int(y), hh[y]):
+                        hh[y]["leftover"] = leftover(code, int(y), hh[y])
+                    if shared:
+                        hh[y]["shared"] = shared
             for y, rec in outs.get(code, {}).items():
                 hh[y] = {"R": [], "N": [], "out": rec}     # guaranteed/split only (no applicants)
             if hh:
