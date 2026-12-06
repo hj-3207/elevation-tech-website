@@ -138,8 +138,11 @@ def pdf_lines(path):
 def parse_points(path):
     """{hunt: {"desc", "quota", "rows": [[kind, pts, apps, drew]]}} top level down.
     drew comes from the remaining-quota column (remaining here minus remaining on the next
-    row), which is exact; the odds column is a cross-check. The issued column is not used:
-    it is off on some party rows (2026 NR elk 7-2 '< 4': 7 issued with 3 left, odds 3 of 7)."""
+    row), except where the issued column is higher: when the draw picks a party, every member
+    gets a license even past the quota, and the extra isn't taken from the next step (WGFD,
+    "Understanding the Draw"). That happens at the split row only (2026 NR antelope 47-1 at
+    9 points: 29 left, 31 issued to all 31 applicants). WGFD's odds column is just remaining
+    over applicants, so it doesn't show the extra."""
     second = False
     import pdfplumber
     with pdfplumber.open(path) as pdf:
@@ -153,12 +156,12 @@ def parse_points(path):
             cur = hunts.setdefault(key, {"desc": desc.strip(" ;,"), "quota": None, "rows": []})
             rem, issued, kind, pts, apps = _nums(nums, second)
             cur["quota"] = rem
-            cur["rows"].append([kind, pts, apps, None, rem, float(odds)])
+            cur["rows"].append([kind, pts, apps, None, rem, float(odds), issued])
             continue
         m = PT_CONT.match(ln)
         if m and cur is not None:
             rem, issued, kind, pts, apps = _nums(m.group(1), second)
-            cur["rows"].append([kind, pts, apps, None, rem, float(m.group(2))])
+            cur["rows"].append([kind, pts, apps, None, rem, float(m.group(2)), issued])
             continue
         bad.append(ln)
     for key, h in hunts.items():
@@ -168,8 +171,14 @@ def parse_points(path):
                 r[3] = r[4] - rows[i + 1][4]
             else:
                 r[3] = min(r[4], round(r[5] / 100 * r[2]))
-        h["rows"] = [[k, p, a, d] for k, p, a, d, rem, o in rows]
-        h["check"] = [round(o / 100 * a) if a else None for k, p, a, d, rem, o in rows]
+        h["check"] = [round(o / 100 * a) if a else None for k, p, a, d, rem, o, iss in rows]
+        h["over"] = 0
+        for r in rows:
+            k, p, a, d, rem, o, iss = r
+            if iss is not None and d < iss <= a and d < a:
+                h["over"] += iss - d
+                r[3] = iss
+        h["rows"] = [[k, p, a, d] for k, p, a, d, rem, o, iss in rows]
     return hunts, bad
 
 
@@ -193,13 +202,18 @@ def verify_points(hunts):
     probs = []
     for k, h in hunts.items():
         tot = 0
+        over = []
         for (kind, p, a, d), chk in zip(h["rows"], h["check"]):
             tot += d
             if d < 0 or (a and d > a):
                 probs.append(f"{k} {kind}{p}: drew {d} of {a}")
+            elif chk is not None and chk < d:
+                over.append(d - chk)          # a party drawn past the quota (see parse_points)
             elif chk is not None and abs(chk - d) > 0 and not (d == 0 and a == 0):
                 probs.append(f"{k} {kind}{p}: drew {d} vs odds {chk}")
-        if h["quota"] is not None and tot > h["quota"]:
+        if len(over) > 1 or (over and over[0] > 5):
+            probs.append(f"{k}: over-quota parties on {len(over)} rows ({over})")
+        if h["quota"] is not None and tot > h["quota"] + h.get("over", 0):
             probs.append(f"{k}: drew {tot} > quota {h['quota']}")
     return probs
 
@@ -541,6 +555,14 @@ def choose_projection(sp, draw_year):
               + f"  -> {method} (n {len(err['plain'])})")
 
 
+def _years(ys):
+    """[2022, 2023, 2024] -> '2022-24'; [2023] -> '2023'; [2022, 2024] -> '2022, 2024'."""
+    ys = sorted(ys)
+    if len(ys) > 1 and ys[-1] - ys[0] == len(ys) - 1:
+        return f"{ys[0]}–{str(ys[-1])[2:]}"
+    return ", ".join(map(str, ys))
+
+
 def area_label(code):
     """'007-1' -> ('Area 7', 'Type 1'); 'W' -> ('Region W', 'General'); 'GEN' -> ('Statewide', 'General')."""
     if "-" in code:
@@ -554,7 +576,8 @@ def nice_desc(d):
     d = re.sub(r"\s+", " ", d).strip(" ;,.")
     d = re.sub(r"(?i)\bARCHERY ONL?Y?$", "archery only", d)
     d = re.sub(r"(?i)^REGION [A-Z] GENERAL$|^GENERAL$", "General license", d)
-    return d[:1] + d[1:].lower() if d.isupper() else d
+    d = d[:1] + d[1:].lower() if d.isupper() else d
+    return re.sub(r"(?<= )(Deer|Elk|Antelope|Moose)\b", lambda m: m.group().lower(), d)    # "Any Deer"
 
 
 def wtype_of(sp, code, desc):
@@ -572,11 +595,16 @@ def hunt_notes(sp, code, desc, res_rows):
     notes = []
     t = code.split("-")[1] if "-" in code else ""
     if sp in OIAL or (sp == "moose" and t == "1"):
-        notes.append(["Once in a lifetime", "A once-in-a-lifetime license: drawing it ends your chances at this species in Wyoming"
-                      + (" (moose: antlered or any-moose licenses)" if sp == "moose" else "") + ". Check WGFD's regulations."])
+        what = {"moose": "an antlered or any-moose license (cow/calf moose is separate, with a 5-year wait)",
+                "sheep": "a ram or any-sheep license (ewe/lamb licenses are separate)",
+                "goat": "a Type 1 or 2 license (Type A is separate)",
+                "bison": "an any-bison license (female/calf is separate, with a 5-year wait)"}[sp]
+        notes.append(["Once in a lifetime", f"A once-in-a-lifetime license: once you draw it, you can't apply for {what} in Wyoming again."
+                      " Check WGFD's regulations."])
     if "-" not in code:
         notes.append(["General", "A nonresident general license, valid in every general-season hunt area of the region"
-                      " (or statewide before 2024), drawn like a limited-quota license. Residents buy theirs over the counter."
+                      + (" (statewide before 2024)" if sp == "elk" else "") +
+                      ", drawn like a limited-quota license. Residents buy theirs over the counter."
                       " Season dates vary by hunt area: see the general seasons in WGFD's regulations."])
     if "LIMITED QUOTA" in desc.upper():
         notes.append(["Limited", "WGFD labels this license 'limited quota'; check the regulations for where and when it's valid."])
@@ -717,8 +745,12 @@ def _harvest_small(path):
                     continue
                 ys = [r[0] for r in grp if r[3] == g]
                 lo, hi = min(ys) - 14, max(ys) + 3
-                ca = [a for a in areas if lo <= a[0] <= hi] or areas
                 ct = [t for t in types if lo <= t[0] <= hi] or types
+                # A group is one area. Its label is usually centred beside its rows; a name that
+                # wraps onto two lines ("24 Big Piney-On Nat'l / Forest") sits higher, out of
+                # this window, and then the area is the last label above the group, not the
+                # nearest one (which can be the next area's).
+                ca = [a for a in areas if lo <= a[0] <= hi] or [a for a in areas if a[0] < min(ys)][-1:]
                 if not ca or not ct or _num(tok[0]) is None:
                     continue
                 area = min(ca, key=lambda a: abs(a[0] - y))[1]
@@ -782,6 +814,7 @@ def _season_chapter(path, sp_of=None):
     Opens/Closes pair is the special archery season. A limitation wraps onto later lines."""
     import pdfplumber
     out, sp = {}, None
+    cur_type, cur_wins, cur_q, wrap = None, [], None, False
     with pdfplumber.open(path) as pdf:
         for pg in pdf.pages:
             cols, last = None, None
@@ -821,11 +854,29 @@ def _season_chapter(path, sp_of=None):
                         y1 = SEASON_YEAR + (m1 <= 3)
                         wins.append(["Archery" if x < cols["r1"] else "Regular", f"{y1}-{m1:02d}-{d1:02d}",
                                      f"{y1 + (m2 < m1)}-{m2:02d}-{d2:02d}"])
+                    qw = [w["text"] for w in L if cols["quota"] <= w["x0"] < cols["lim"] and re.match(r"^[\d,]+$", w["text"])]
+                    quota = int(qw[0].replace(",", "")) if qw else None
+                    cur_type, cur_wins, cur_q = type_w[0], wins, quota
+                    wrap = " ".join(area_w).endswith(",")
                     for a in re.findall(r"\d+", " ".join(area_w)):     # "25, 27" or "2, 30"
                         e = out.setdefault((sp, f"{int(a):03d}-{type_w[0]}"), [])
                         for wv in wins:
-                            rec = wv + [" ".join(lim_w)]
+                            rec = wv + [" ".join(lim_w), quota]
                             e.append(rec); last.append(rec)
+                elif wrap and last is not None and not dates and not type_w and area_w and re.match(r"^[\d,\s]+$", " ".join(area_w)):
+                    # A list of areas that wraps ("110," then "111" on the next line): the same
+                    # license, dates and limitation, which may wrap too. (A closed area is also
+                    # a lone number, "7 Closed", but the line above doesn't end with a comma.)
+                    wrap = " ".join(area_w).endswith(",")
+                    lim_so_far = last[0][3] if last else ""
+                    for a in re.findall(r"\d+", " ".join(area_w)):
+                        e = out.setdefault((sp, f"{int(a):03d}-{cur_type}"), [])
+                        for wv in cur_wins:
+                            rec = wv + [lim_so_far, cur_q]
+                            e.append(rec); last.append(rec)
+                    if lim_w:
+                        for rec in last:
+                            rec[3] = (rec[3] + " " + " ".join(lim_w)).strip()
                 elif last is not None and lim_w and not area_w and not dates:
                     for rec in last:
                         rec[3] = (rec[3] + " " + " ".join(lim_w)).strip()
@@ -868,7 +919,7 @@ def hunt_seasons(key, code, se):
     main = min(set(lims), key=lambda x: (-lims.count(x), len(x))) if lims else ""
     head = _lim_head(main)
     out = []
-    for kind, s, e, lim in sorted(wins, key=lambda w: (w[1], w[2])):
+    for kind, s, e, lim, *_ in sorted(wins, key=lambda w: (w[1], w[2])):
         label = "Archery" if kind == "Archery" or "archery only" in lim.lower() else "Regular season"
         if lim != main and not main.startswith(lim):
             extra = lim[len(head):].strip(" ,;") if head and lim.startswith(head) and len(lim) > len(head) else lim
@@ -885,15 +936,31 @@ def _lim_head(lim):
 def season_desc(key, code, desc, se):
     """WGFD's report descriptions are cut at 20 characters ("Any ram less than"). The chapter's
     limitation for the same license, where it starts the same way, gives the whole wording."""
+    # The regulation's wording for the hunt's main window (the most common limitation; the
+    # season labels say how other windows differ). The report's text is cut at 20 characters,
+    # has typos ("ANTELERED") and can name only a minority window (elk 100-2 "ANY ELK", which
+    # is its Farson-Eden window; the license is mainly antlered elk four points or less).
+    main = main_limitation(key, code, se)
+    return _lim_head(main) or desc
+
+
+def main_limitation(key, code, se):
+    """The hunt's most common limitation in the season chapter (ties: the shortest), or ''."""
     if "-" not in code:
-        return desc
-    wins = se.get(f"{key}:{int(code.split('-')[0]):03d}-{code.split('-')[1]}") or []
-    d = re.sub(r"[^a-z]", "", desc.lower())
-    for w in wins:
-        lim = _lim_head(w[3])
-        if d and re.sub(r"[^a-z]", "", lim.lower()).startswith(d) and len(lim) > len(desc):
-            return lim
-    return desc
+        return ""
+    lims = [w[3] for w in se.get(f"{key}:{int(code.split('-')[0]):03d}-{code.split('-')[1]}") or []]
+    return min(set(lims), key=lambda x: (-lims.count(x), len(x))) if lims else ""
+
+
+def where_note(key, code, se):
+    """A badge for a license valid in only part of its area, or in other areas too ("Any antelope
+    valid on private land"): the name keeps the animal, so the rest goes here."""
+    main = main_limitation(key, code, se)
+    rest = main[len(_lim_head(main)):].strip(" ,;")
+    if not re.match(r"(?i)(valid|also)\b", rest) or re.fullmatch(r"(?i)valid in the entire area", rest):
+        return None
+    main = main[:1].upper() + main[1:]
+    return ["Where valid", f"WGFD's {SEASON_YEAR} regulation for this license: “{main}.”"]
 
 
 def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
@@ -903,6 +970,7 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
             f = RAW / f"wyoming_{key}_{y}.json"
             data[y][key] = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
     species = []
+    changed, over = [], []
     HV, SE = harvest_tables(), season_tables()
     for key, label, short, icon, pools, nopts, rand in SPECIES:
         def pool_rows(y, res, code):
@@ -916,6 +984,10 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
                 return ([[0, a1, min(q, a1), 0]] if a1 else []), [q, 0, q]
             p = (d.get(f"pts_{res}") or {}).get(code)
             r = (d.get(f"rand_{res}") or {}).get(code)
+            if not p and r and r["quota"] > 0:
+                # In the random report only (2026 resident sheep 21-2: 1 license, no points row).
+                a1 = r["apps"][0]
+                return ([[0, a1, min(r["quota"], a1), 0]] if a1 else []), [r["quota"], 0, r["quota"]]
             if not p:
                 return None
             rq = r["quota"] if r else 0
@@ -947,9 +1019,12 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
             desc = nice_desc(season_desc(key, code, descs[code], SE))
             # Codes carry a species letter (E-007-1): WGFD's area-type numbers repeat across
             # species, and the page keys stars and open hunts by state and code.
-            h = {"code": f"{LETTER[key]}-{code}", "unit": unit, "units": "", "weapon": f"{typ} · {desc}" if typ != "General" else "General license",
+            h = {"code": f"{LETTER[key]}-{code}", "unit": unit, "units": "", "weapon": f"{typ} · {desc}" if typ != "General" else "Nonresident license for the whole region",
                  "seasons": hunt_seasons(key, code, SE), "wtype": wtype_of(key, code, desc), "notes": hunt_notes(key, code, descs[code], rows),
                  "map": "", "quota": quota, "rows": rows}
+            wn = where_note(key, code, SE)
+            if wn:
+                h["notes"].insert(0, wn)
             hv = hunt_harvest(key, code, descs[code], HV)
             if hv:
                 h["harvest"] = hv
@@ -960,27 +1035,59 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
                     x = pool_rows(y, res, code)
                     if x and x[0]:
                         e[res] = x[0]
-                        e.setdefault("q", {})[res] = x[1]
+                    if x and x[1][0]:
+                        e.setdefault("q", {})[res] = x[1]      # also when nobody applied
                 if e:
                     hh[str(y)] = e
             if hh:
                 h["hist"] = hh
+            # The same code can be a different license in earlier years (elk 7-2: antlered five
+            # points or less until 2025, any elk in 2026).
+            # The reports cut text at different lengths in different years ("Any elk, archery"),
+            # so only a different kind counts: any vs antlered, or a points limit added or dropped.
+            norm = lambda s: re.sub(r"^LIMITED QUOTA,? ?", "", s.upper()).replace("ANTELERED", "ANTLERED").strip(" ,;")
+            kind = lambda s: (norm(s).split()[0], bool(re.search(r"POINTS|FIVE|FOUR|THREE|\(\d", norm(s))))
+            was = {}
+            for y in hist_years:
+                dy = next((v[code]["desc"] for v in data[y][key].values() if code in v), None)
+                if dy and str(y) in hh and kind(dy) != kind(descs[code]):
+                    was.setdefault(nice_desc(dy), []).append(y)
+            if was:
+                txt = "; ".join(f"{_years(ys)}: “{d}”" for d, ys in was.items())
+                h["notes"].append(["Changed", f"A different license under the same number in earlier years ({txt}, in WGFD's draw report"
+                                   " wording, cut at 20 characters). Those years' draws, the trends and the harvest figure are for that license."])
+                changed.append((h["code"], descs[code], txt))
+            # The three draws' licenses can add up to more than the regulation's quota for the hunt
+            # (antelope 23-2: 3,230 against 1,500). Small overruns are each pool rounding up.
+            qreg = next((w[4] for w in SE.get(f"{key}:{int(code.split('-')[0]):03d}-{code.split('-')[1]}", []) if len(w) > 4 and w[4]), None) if "-" in code else None
+            tot = sum(q[0] for q in quota.values())
+            if qreg and tot > qreg + max(5, qreg // 10):
+                who = {"R": "resident", "N": "regular nonresident", "S": "special nonresident"}
+                parts = ", ".join(f"{quota[r][0]:,} {who[r]}" for r in pools if r in quota)
+                h["notes"].append(["Over quota", f"WGFD's draw reports give this hunt {tot:,} licenses ({parts}), more than the {qreg:,}"
+                                   f" in its {SEASON_YEAR} season regulation. The page uses the draw reports' numbers, which are what was drawn."])
+                over.append((h["code"], tot, qreg, parts))
             hunts.append(h)
         hunts.sort(key=lambda h: (0 if "-" in h["code"] else 1, h["code"]))
         sp = {"key": key, "label": label, "short": short, "icon": icon, "system": "bonus", "rand": rand,
               "pools": list(pools), "noPts": list(nopts), "hunts": hunts,
-              "harvestYear": HARVEST_YEAR, "harvestSource": MEDIA.format(HARVEST_IDS[key])}
+              "harvestYear": HARVEST_YEAR, "harvestSource": MEDIA.format(HARVEST_IDS[key]),
+              "seasonSource": MEDIA.format(SEASON_IDS["sheepgoat" if key in ("sheep", "goat") else key])}
         species.append(sp)
         print(f"  {short}: {len(hunts)} hunts, {sum(1 for h in hunts if h.get('harvest'))} with harvest,"
               f" {sum(1 for h in hunts if h['seasons'])} with season dates")
         if rand == "wy":
             choose_projection(sp, year)
-    # The page reads hist[y][res] as rows; the per-year quotas were only for the backtest.
+    # hist[y].q = {pool: [tags, by points, random]}: the page's Tag change and year table compare
+    # quotas, not licenses drawn (fewer when a hunt is undersubscribed).
     for sp in species:
-        for h in sp["hunts"]:
-            for e in (h.get("hist") or {}).values():
-                e.pop("q", None)
         sp.setdefault("dropin", {})
+    print(f"  {len(changed)} hunts changed license in earlier years:")
+    for c in changed:
+        print(f"    {c[0]} now {c[1]!r}; {c[2]}".encode("ascii", "replace").decode())
+    print(f"  {len(over)} hunts with more licenses drawn than the regulation quota:")
+    for c in over:
+        print(f"    {c[0]} {c[1]} > {c[2]} ({c[3]})")
     state = {
         "state": "WY", "name": "Wyoming", "drawYear": year, "nextYear": year + 1, "nextTags": False,
         "harvestYear": year - 1, "pools": POOL_NAMES,
