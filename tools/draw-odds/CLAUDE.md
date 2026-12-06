@@ -416,7 +416,7 @@ The owner's decisions (2026-12-05):
 - **Seasons and quotas:** in the season chapters per species (elk Ch. 7 etc.) on https://wgfd.wyo.gov/regulations.
 - **Research files:** the 2026-12-05 session scratchpad, `wy_research/`.
 
-### First build (2026-12-05; local, not pushed yet)
+### First build (2026-12-05; pushed 2026-12-06 with season dates and harvest, still `"building": true`)
 
 **Build:** `tools/draw-odds/build_wyoming.py`.
 - **Stage 1** (`python -P tools/draw-odds/build_wyoming.py`):
@@ -468,7 +468,7 @@ The owner's decisions (2026-12-05):
   - antelope N: +1 0.82;
   - sheep N: +1 0.13.
   - Small hunts swing by 6–10 points when a few high-point applicants move (elk 054-1: 17 → 11 → 20).
-  - The draw wins on moose R and the large NR elk and deer hunts. Not yet raised with the owner as a decision.
+  - The draw wins on moose R and the large NR elk and deer hunts. Raised with the owner on 2026-12-05 (keep the draw everywhere, or show a rule of thumb where it did better); no answer yet.
 
 **Template changes (Utah and Colorado identical to HEAD on all 1,146 and 3,066 rows):**
 - **Residency:** `curRes()` replaces `ui.res` in the data paths; it falls back to a pool the species has (S → N). `resWho()` and `resAdj()` give the wording. `renderSeg()` builds the buttons from `st.pools` and disables pools the species lacks.
@@ -485,9 +485,27 @@ The owner's decisions (2026-12-05):
 - **Pages:** headless check on all three; every species and pool, trends off and on: no JS errors, fits 1,400 px.
 - **Phone:** screenshots checked.
 
+### Season dates and harvest (2026-12-06)
+
+Both live in `build_wyoming.py` ("harvest and seasons" section). Each year, put in the new media IDs (`HARVEST_IDS`/`HARVEST_YEAR`, `SEASON_IDS`/`SEASON_YEAR`) and delete the caches `raw/wyoming_harvest_<year>.json` and `raw/wyoming_seasons_<year>.json`. The PDFs go to OneDrive `DrawOddsData\wyoming\harvest` and `\seasons`.
+
+**Season dates** (`_season_chapter`, `hunt_seasons`): the 2026 chapters 5 antelope, 6 deer, 7 elk, 8 moose, 9 sheep and goat, 15 bison.
+- Columns come from the header words' x positions (data sits up to ~26 pt left of its header). The first Opens/Closes pair is the special archery season; bison has one pair. A limitation wraps onto the next lines; "25, 27" rows date both areas.
+- Windows are labelled "Archery" or "Regular season"; type 9 "archery only" counts as Archery. Jan.–Mar. dates are the next year.
+- **Labels when windows differ:** the hunt's main limitation is its most common (ties: shortest). Other windows add how they differ: "Regular season · antlerless elk", or just "valid off national forest" when the animal is the same. A window whose limitation is the start of the main one gets nothing.
+- **Coverage:** every area-type hunt on the page is dated. Nonresident general regions get no dates (they follow each area's general season); their General note says so.
+- **Descriptions:** `season_desc` swaps WGFD's 20-character report text for the chapter's wording when it starts the same way, e.g. "Any ram less than three-quarter (3/4) curl".
+
+**Harvest** (`harvest_tables`, `hunt_harvest`; `h.harvest = [licenses or null, hunters afield, harvested, success %]`): 2025 reports.
+- **Elk, deer, antelope** (`_harvest_big`): "Harvest Statistics by Hunt Area", one row per area and license type. Elk has 4 harvest columns, deer and antelope 3; general (GEN) rows have no sold column. A license valid in several areas ("(111) 1") gets no license count, because WGFD's sold count covers every area.
+- **General regions** (`_harvest_regions`): elk Table 5, deer Tables 11/12.
+- **Moose, sheep, goat, bison** (`_harvest_small`): rows by residency under centred "Type N" and area labels. Rows run in groups ending at a Total row, and each row takes the nearest label in its group. Residents and nonresidents are summed. Handles "1Resident", "Type1", the lone "21", bison's bare type number and the "Nonresidnet" typo.
+- **Deer:** WGFD splits mule and white-tailed deer into separate tables. The column shows mule deer success. White-tailed licenses (type 3) use the white-tailed table, and `hv[4] = [white-tail hunters, white-tails taken]` adds the white-tails in the detail.
+- **Missing:** 10 hunts. 7 are new for 2026 (antelope 32-2, 62-2, 84-2, 86-1, 91-2; elk 124-2; deer 87-2), sheep 8-1 had no hunters, and sheep 26-2 and moose closed areas have no rows. The detail says "No 2025 harvest record".
+- **Page:** `wyHarvestText()` writes the detail line, and the explain notes have WY versions for harvest and season dates. `noTagsCell` uses the short pool names ("for regular draw"), because "for regular-draw nonresidents" pushed elk and deer nonresidents past 1,400 px once the harvest column appeared.
+- **Checked:** spot checks against the PDFs (elk 7-1, 22-1; deer 34-1, Region A; antelope 1-1, 32-2 dates; sheep 5-1; bison 2-1; elk 100-2 dates) all match. Headless check: 110 views on the three pages, no errors, all fit 1,400 px. Utah and Colorado pages differ from before only by the new template lines.
+
 **Not done yet:**
-- Season dates and full descriptions from the regulation chapters (elk Ch. 7 etc.: area, type, archery and regular dates, quota, limitations).
-- Harvest (2025 reports, Table 3).
 - A Wyoming link-preview image.
 
 ## Backlog / ideas (owner agreed to "later")

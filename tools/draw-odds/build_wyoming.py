@@ -576,12 +576,324 @@ def hunt_notes(sp, code, desc, res_rows):
                       + (" (moose: antlered or any-moose licenses)" if sp == "moose" else "") + ". Check WGFD's regulations."])
     if "-" not in code:
         notes.append(["General", "A nonresident general license, valid in every general-season hunt area of the region"
-                      " (or statewide before 2024), drawn like a limited-quota license. Residents buy theirs over the counter."])
+                      " (or statewide before 2024), drawn like a limited-quota license. Residents buy theirs over the counter."
+                      " Season dates vary by hunt area: see the general seasons in WGFD's regulations."])
     if "LIMITED QUOTA" in desc.upper():
         notes.append(["Limited", "WGFD labels this license 'limited quota'; check the regulations for where and when it's valid."])
     if "LESS THAN" in desc.upper():
         notes.append(["Partial curl", "A ram license limited by horn size (WGFD: 'any ram less than ...'); check the regulations."])
     return notes
+
+
+# --------------------------------------------------------------------------- harvest and seasons
+# Harvest: WGFD's newest harvest survey per species (posted each winter and spring at
+# https://wgfd.wyo.gov/hunting-trapping/harvest-reports-surveys). Season dates: the current
+# season chapters (Ch. 5 antelope, 6 deer, 7 elk, 8 moose, 9 sheep and goat, 15 bison; new ones
+# each April at https://wgfd.wyo.gov/regulations). Each year: put in the new media IDs (the
+# number in the link) and delete the cached raw/wyoming_harvest_*.json / wyoming_seasons_*.json.
+MEDIA = "https://wgfd.wyo.gov/media/{}/download"
+HARVEST_YEAR = 2025
+HARVEST_IDS = {"elk": 33482, "deer": 33467, "antelope": 33375, "moose": 33468, "sheep": 33470, "goat": 33469, "bison": 33520}
+SEASON_YEAR = 2026
+SEASON_IDS = {"antelope": 33693, "deer": 33694, "elk": 33695, "moose": 33696, "sheepgoat": 33697, "bison": 33700}
+_MON = {m: i + 1 for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split())}
+
+
+def _pdf(sub, name, media_id):
+    p = PDF_DIR / sub / name
+    if not p.exists():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        print(f"  downloading {sub}/{name}")
+        p.write_bytes(get(MEDIA.format(media_id)))
+    return p
+
+
+def _num(x):
+    return None if x in ("-", "–", "—", "") else float(x.replace(",", "").rstrip("%"))
+
+
+def _lines(pg):
+    """A page's words grouped into lines (tops within 2 pt), each sorted left to right."""
+    lines = {}
+    for w in pg.extract_words():
+        k = round(w["top"])
+        key = next((kk for kk in lines if abs(kk - k) <= 2), k)
+        lines.setdefault(key, []).append(w)
+    return [(y, sorted(lines[y], key=lambda w: w["x0"])) for y in sorted(lines)]
+
+
+def _harvest_big(path, title_re, cats):
+    """Elk, deer, antelope: the "Harvest Statistics by Hunt Area" table picked by title_re (deer
+    has one for mule deer and one for white-tailed). Under each area's heading ("11MedicineBowRiver")
+    one row per license type: [(cross areas)] TYPE active-licenses <cats harvest columns> total
+    days success% days/harvest [sold]. -> {"011-1": [sold, active, harvested, success%]}."""
+    import pdfplumber
+    out, area, on, pend = {}, None, False, ""
+    with pdfplumber.open(path) as pdf:
+        for pg in pdf.pages:
+            t = pg.extract_text() or ""
+            head = t[:300].replace(" ", "")
+            if re.search(r"Table\d+", head[:30]):
+                on = bool(re.search(title_re, head))
+            if not on:
+                continue
+            for ln in t.splitlines():
+                ln = ln.strip()
+                m = None if re.match(r"^\d+\s+\d", ln) else re.match(r"^(\d{1,3})[A-Z][A-Za-z'.\-]", ln.replace(" ", ""))
+                if m and not re.search(r"\d\s", ln):
+                    area = int(m.group(1)); continue
+                full = (pend + " " + ln) if pend else ln
+                pend = ""
+                if re.match(r"^\([\d,\s]*$", ln):          # a cross-area list cut over two lines
+                    pend = ln; continue
+                cross = full.startswith("(")
+                tok = re.sub(r"^\([\d,\s]*\)?\s*", "", full).split()
+                if len(tok) < 8 or area is None or not re.match(r"^(GEN|\d+)$", tok[0]):
+                    continue
+                vals = tok[1:]
+                if not all(re.match(r"^(?:[\d,]+(?:\.\d+)?|-)$", x) for x in vals):
+                    continue
+                if len(vals) == cats + 6:
+                    sold, vals = _num(vals[-1]), vals[:-1]
+                elif len(vals) == cats + 5:
+                    sold = None                     # general licenses: no sold count
+                else:
+                    continue
+                # A license valid in other areas too: WGFD's sold count includes them all.
+                out[f"{area:03d}-{tok[0]}"] = [None if cross else sold, _num(vals[0]), _num(vals[cats + 1]), _num(vals[cats + 3])]
+    return out
+
+
+def _harvest_regions(path, title_re):
+    """The nonresident general regions table: 'NREastern 962 ... total days success days/harv sold'."""
+    import pdfplumber
+    out, on = {}, False
+    with pdfplumber.open(path) as pdf:
+        for pg in pdf.pages:
+            for ln in (pg.extract_text() or "").splitlines():
+                if re.match(r"Table\d+", ln.replace(" ", "")):
+                    on = bool(re.search(title_re, ln.replace(" ", "")))
+                m = on and re.match(r"^NR\s?(?:Region)?([A-Za-z]+)\s+([\d,.\s-]+)$", ln.strip())
+                if m:
+                    tok = m.group(2).split()
+                    out[m.group(1)] = [_num(tok[-1]), _num(tok[0]), _num(tok[-5]), _num(tok[-3])]
+    return out
+
+
+def _harvest_small(path):
+    """Moose, sheep, goat, bison Table 3: one row per residency under a "Type N" label, with the
+    area name and type label centred beside their rows (sometimes above, sometimes between). Rows
+    run in groups ending at a Total row; each row takes the nearest area and type label in its
+    group. -> {"001-1": [licenses, active, harvested, success%]}, residents and nonresidents summed."""
+    import pdfplumber
+    out = {}
+    with pdfplumber.open(path) as pdf:
+        for pg in pdf.pages:
+            if not re.match(r"Table\s*3\b", (pg.extract_text() or "").strip()):
+                continue
+            areas, types, rows = [], [], []
+            for y, L in _lines(pg):
+                if re.search(r"Table\s*4\b", " ".join(w["text"] for w in L)):
+                    break                             # bison: the herd-unit table on the same page
+                left = [w["text"] for w in L if w["x0"] < 75]
+                if left and re.match(r"^\d{1,3}(?:[A-Za-z]|$)", left[0]):    # "1Absaroka", "1 Clark's Fork", "21"
+                    areas.append((y, int(re.match(r"\d+", left[0]).group())))
+                text = " ".join(w["text"] for w in L if w["x0"] >= 75)
+                m = re.search(r"(\()?[\d,\s]*\)?\s*Type\s*(\d+)", text)
+                lone = [w["text"] for w in L if 100 <= w["x0"] < 135 and re.match(r"^\d+$", w["text"])]
+                if m:
+                    types.append((y, m.group(2), "(" in text.split("Type")[0]))
+                elif lone:
+                    types.append((y, lone[0], False))  # bison: the type number alone
+                m = re.search(r"(Resident|Nonresid\w+|Total)\s+((?:(?:[\d,.]+%?|[-–])\s+)+)", text + " ")
+                if m:
+                    rows.append((y, m.group(1), m.group(2).split()))
+            g, grp = 0, []
+            for y, kind, tok in rows:
+                grp.append((y, kind, tok, g))
+                g += kind == "Total"
+            for y, kind, tok, g in grp:
+                if kind == "Total" or len(tok) < 6:
+                    continue
+                ys = [r[0] for r in grp if r[3] == g]
+                lo, hi = min(ys) - 14, max(ys) + 3
+                ca = [a for a in areas if lo <= a[0] <= hi] or areas
+                ct = [t for t in types if lo <= t[0] <= hi] or types
+                if not ca or not ct or _num(tok[0]) is None:
+                    continue
+                area = min(ca, key=lambda a: abs(a[0] - y))[1]
+                typ, cross = min(ct, key=lambda t: abs(t[0] - y))[1:]
+                e = out.setdefault(f"{area:03d}-{typ}", [0, 0, 0, None])
+                # A type valid in several areas repeats its licenses under each area.
+                e[0] = None if cross or e[0] is None else e[0] + _num(tok[0])
+                e[1] += _num(tok[1]) or 0
+                e[2] += _num(tok[5]) or 0
+    for e in out.values():
+        e[3] = round(100 * e[2] / e[1], 1) if e[1] else None
+    return out
+
+
+def harvest_tables():
+    """{species: {"011-1" | region letter: [sold, active, harvested, success%]}}, plus "deer_wt"
+    (white-tailed). Cached in raw/wyoming_harvest_<year>.json."""
+    cache = RAW / f"wyoming_harvest_{HARVEST_YEAR}.json"
+    if cache.exists():
+        return json.loads(cache.read_text(encoding="utf-8"))
+    f = {k: _pdf("harvest", f"{HARVEST_YEAR}_{k}_harvest.pdf", i) for k, i in HARVEST_IDS.items()}
+    reg = lambda p, t: {k[0]: v for k, v in _harvest_regions(p, t).items()}   # "Eastern" -> E, "A" -> A
+    hv = {
+        "elk": _harvest_big(f["elk"], r"Table3", 4),
+        "antelope": _harvest_big(f["antelope"], r"Table3", 3),
+        "deer": _harvest_big(f["deer"], r"MuleDeerHarvestStatisticsbyHuntArea", 3),
+        "deer_wt": _harvest_big(f["deer"], r"White-TailedDeerHarvestStatisticsbyHuntArea", 3),
+    }
+    # Regions: elk "Eastern" -> E; deer "RegionA" -> A.
+    hv["elk"].update(reg(f["elk"], r"HarvestStatisticsbyNonresidentGeneralRegion"))
+    hv["deer"].update(reg(f["deer"], r"MuleDeerHarvestStatisticsbyNonresidentGeneralRegion"))
+    hv["deer_wt"].update(reg(f["deer"], r"White-TailedDeerHarvestStatisticsbyNonresidentGeneralRegion"))
+    for k in ("moose", "sheep", "goat", "bison"):
+        hv[k] = _harvest_small(f[k])
+    print("  harvest " + ", ".join(f"{k} {len(v)}" for k, v in hv.items()))
+    cache.write_text(json.dumps(hv, separators=(",", ":")), encoding="utf-8")
+    return hv
+
+
+def hunt_harvest(key, code, desc, hv):
+    """h.harvest = [licenses sold or None, active hunters, harvested, success %], from the hunt
+    area and type's row (residents and nonresidents together). Deer: the mule deer table, with the
+    white-tailed deer the same licenses took as a 5th item [active, harvested]; white-tailed
+    licenses (type 3) use the white-tailed table."""
+    k = f"{int(code.split('-')[0]):03d}-{code.split('-')[1]}" if "-" in code else code
+    wt = key == "deer" and "WHITE" in desc.upper()
+    r = (hv.get("deer_wt") if wt else hv.get(key) or {}).get(k)
+    if not r or not r[1] or r[3] is None:
+        return None
+    out = [r[0], round(r[1]), round(r[2]), r[3]]
+    w = (hv.get("deer_wt") or {}).get(k) if key == "deer" and not wt else None
+    if w and w[2]:
+        out.append([round(w[1]), round(w[2])])
+    return out
+
+
+def _season_chapter(path, sp_of=None):
+    """One season chapter's "Hunt areas, season dates and limitations" table ->
+    {(species, "007-1"): [[Archery | Regular, start, end, limitations], ...]}. Columns come from
+    the header words (Area Type Opens Closes [Opens Closes] Quota Limitations); the first
+    Opens/Closes pair is the special archery season. A limitation wraps onto later lines."""
+    import pdfplumber
+    out, sp = {}, None
+    with pdfplumber.open(path) as pdf:
+        for pg in pdf.pages:
+            cols, last = None, None
+            for y, L in _lines(pg):
+                text = " ".join(w["text"] for w in L)
+                if sp_of and sp_of(text):
+                    sp = sp_of(text)
+                if re.match(r"^Area Type Opens Closes (Opens Closes )?Quota Limitations", text):
+                    # Data sits a few points left of its header (dates ~6, limitations ~26).
+                    opens = [w["x0"] for w in L if w["text"] == "Opens"]
+                    q = next(w for w in L if w["text"] == "Quota")
+                    cols = {"type": L[1]["x0"] - 10, "a1": opens[0] - 10, "r1": opens[-1] - 10 if len(opens) > 1 else -1,
+                            "quota": q["x0"] - 12, "lim": q["x1"] + 5}
+                    last = None
+                    continue
+                if not cols:
+                    continue
+                if text.startswith("Section"):
+                    cols = last = None
+                    continue
+                area_w = [w["text"] for w in L if w["x0"] < cols["type"]]
+                type_w = [w["text"] for w in L if cols["type"] <= w["x0"] < cols["a1"]]
+                lim_w = [w["text"] for w in L if w["x0"] >= cols["lim"]]
+                ds = [w for w in L if cols["a1"] <= w["x0"] < cols["quota"]]
+                dates, i = [], 0
+                while i + 1 < len(ds):
+                    if ds[i]["text"][:3] in _MON and re.match(r"^\d{1,2}$", ds[i + 1]["text"]):
+                        dates.append((ds[i]["x0"], _MON[ds[i]["text"][:3]], int(ds[i + 1]["text"]))); i += 2
+                    else:
+                        i += 1
+                if area_w and type_w and len(dates) >= 2 and re.match(r"^\d", area_w[0]):
+                    last = []
+                    wins = []
+                    for j in range(0, len(dates) - 1, 2):
+                        (x, m1, d1), (_, m2, d2) = dates[j], dates[j + 1]
+                        # The license year runs into the next winter: Jan.-Mar. dates are next year's.
+                        y1 = SEASON_YEAR + (m1 <= 3)
+                        wins.append(["Archery" if x < cols["r1"] else "Regular", f"{y1}-{m1:02d}-{d1:02d}",
+                                     f"{y1 + (m2 < m1)}-{m2:02d}-{d2:02d}"])
+                    for a in re.findall(r"\d+", " ".join(area_w)):     # "25, 27" or "2, 30"
+                        e = out.setdefault((sp, f"{int(a):03d}-{type_w[0]}"), [])
+                        for wv in wins:
+                            rec = wv + [" ".join(lim_w)]
+                            e.append(rec); last.append(rec)
+                elif last is not None and lim_w and not area_w and not dates:
+                    for rec in last:
+                        rec[3] = (rec[3] + " " + " ".join(lim_w)).strip()
+                elif area_w:
+                    last = None
+    return out
+
+
+def season_tables():
+    """{"elk:007-1": [[kind, start, end, limitations], ...]}, cached in raw/wyoming_seasons_<year>.json."""
+    cache = RAW / f"wyoming_seasons_{SEASON_YEAR}.json"
+    if cache.exists():
+        return json.loads(cache.read_text(encoding="utf-8"))
+    out = {}
+    for k, i in SEASON_IDS.items():
+        p = _pdf("seasons", f"{SEASON_YEAR}_ch_{k}.pdf", i)
+        sp_of = (lambda t: "sheep" if "Bighorn Sheep Hunting Seasons" in t else "goat" if "Mountain Goat Hunting Seasons" in t else None) \
+            if k == "sheepgoat" else (lambda t, k=k: k)
+        for (sp, c), wins in _season_chapter(p, sp_of).items():
+            for w in wins:
+                w[3] = re.sub(r"(\w)- (\w)", r"\1-\2", w[3])   # "three- quarter", "white- tailed"
+                w[3] = re.sub(r"white-tailed$", "white-tailed deer", w[3])    # cut off at a page end
+            out[f"{sp}:{c}"] = wins
+    print(f"  seasons: {len(out)} area-types")
+    cache.write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8")
+    return out
+
+
+def hunt_seasons(key, code, se):
+    """h.seasons [[label, start, end]]: "Archery" or "Regular season"; where the windows'
+    limitations differ (an antlerless-only late window, part of the area), each label adds its own."""
+    if "-" not in code:
+        return []
+    wins = se.get(f"{key}:{int(code.split('-')[0]):03d}-{code.split('-')[1]}") or []
+    # The main limitation is the most common one (ties: the shortest); other windows say how
+    # they differ ("antlerless elk", or just "valid on private irrigated land ..." when the animal
+    # is the same). A window whose limitation is the start of the main one ("Any elk" against
+    # "Any elk; also valid in Area 128") gets nothing added.
+    lims = [w[3] for w in wins]
+    main = min(set(lims), key=lambda x: (-lims.count(x), len(x))) if lims else ""
+    head = _lim_head(main)
+    out = []
+    for kind, s, e, lim in sorted(wins, key=lambda w: (w[1], w[2])):
+        label = "Archery" if kind == "Archery" or "archery only" in lim.lower() else "Regular season"
+        if lim != main and not main.startswith(lim):
+            extra = lim[len(head):].strip(" ,;") if head and lim.startswith(head) and len(lim) > len(head) else lim
+            label += " · " + extra[:1].lower() + extra[1:]
+        out.append([label, s, e])
+    return out
+
+
+def _lim_head(lim):
+    """The animal part of a limitation: "Antlered moose, valid in the entire area" -> "Antlered moose"."""
+    return re.split(r";|,? valid |,? within |,? also ", lim)[0].strip(" ,.")
+
+
+def season_desc(key, code, desc, se):
+    """WGFD's report descriptions are cut at 20 characters ("Any ram less than"). The chapter's
+    limitation for the same license, where it starts the same way, gives the whole wording."""
+    if "-" not in code:
+        return desc
+    wins = se.get(f"{key}:{int(code.split('-')[0]):03d}-{code.split('-')[1]}") or []
+    d = re.sub(r"[^a-z]", "", desc.lower())
+    for w in wins:
+        lim = _lim_head(w[3])
+        if d and re.sub(r"[^a-z]", "", lim.lower()).startswith(d) and len(lim) > len(desc):
+            return lim
+    return desc
 
 
 def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
@@ -591,6 +903,7 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
             f = RAW / f"wyoming_{key}_{y}.json"
             data[y][key] = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
     species = []
+    HV, SE = harvest_tables(), season_tables()
     for key, label, short, icon, pools, nopts, rand in SPECIES:
         def pool_rows(y, res, code):
             """(rows, quota [tags, by points, random]) for one hunt, pool and year, or None."""
@@ -631,12 +944,15 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
             if not rows or not any(q[0] for q in quota.values()):
                 continue
             unit, typ = area_label(code)
-            desc = nice_desc(descs[code])
+            desc = nice_desc(season_desc(key, code, descs[code], SE))
             # Codes carry a species letter (E-007-1): WGFD's area-type numbers repeat across
             # species, and the page keys stars and open hunts by state and code.
             h = {"code": f"{LETTER[key]}-{code}", "unit": unit, "units": "", "weapon": f"{typ} · {desc}" if typ != "General" else "General license",
-                 "seasons": [], "wtype": wtype_of(key, code, desc), "notes": hunt_notes(key, code, descs[code], rows),
+                 "seasons": hunt_seasons(key, code, SE), "wtype": wtype_of(key, code, desc), "notes": hunt_notes(key, code, descs[code], rows),
                  "map": "", "quota": quota, "rows": rows}
+            hv = hunt_harvest(key, code, descs[code], HV)
+            if hv:
+                h["harvest"] = hv
             hh = {}
             for y in hist_years:
                 e = {}
@@ -652,9 +968,11 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
             hunts.append(h)
         hunts.sort(key=lambda h: (0 if "-" in h["code"] else 1, h["code"]))
         sp = {"key": key, "label": label, "short": short, "icon": icon, "system": "bonus", "rand": rand,
-              "pools": list(pools), "noPts": list(nopts), "hunts": hunts}
+              "pools": list(pools), "noPts": list(nopts), "hunts": hunts,
+              "harvestYear": HARVEST_YEAR, "harvestSource": MEDIA.format(HARVEST_IDS[key])}
         species.append(sp)
-        print(f"  {short}: {len(hunts)} hunts")
+        print(f"  {short}: {len(hunts)} hunts, {sum(1 for h in hunts if h.get('harvest'))} with harvest,"
+              f" {sum(1 for h in hunts if h['seasons'])} with season dates")
         if rand == "wy":
             choose_projection(sp, year)
     # The page reads hist[y][res] as rows; the per-year quotas were only for the backtest.

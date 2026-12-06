@@ -1230,6 +1230,19 @@ function oddsAt(m, p){
 // (bear), and the percent is then harvested / permits.
 const harvYear = sp => (sp && sp.harvestYear) || curState().harvestYear;
 const harvSmall = hv => `${fmt(hv[2])} of ${fmt(hv[1] ?? hv[0])}${hv[1] == null ? " permits" : ""}`;
+// Wyoming: WGFD's survey by hunt area and license type (or nonresident general region), residents
+// and nonresidents together. Deer: mule deer, with the white-tailed deer the same licenses took
+// as hv[4] = [hunters who hunted white-tails, white-tails taken].
+function wyHarvestText(sp, h){
+  const hv = h.harvest, H = harvYear(sp);
+  if (!hv) return `No ${H} harvest record for this license (new for ${curState().drawYear}, or nobody hunted it in ${H})`;
+  const wt = sp.key === "deer" && /white-tailed/i.test(h.weapon) && !/mule/i.test(h.weapon);
+  const what = sp.key !== "deer" ? "" : wt ? " white-tailed deer" : " mule deer";
+  const where = /^Region|^Statewide/.test(h.unit) ? `nonresident general licenses, ${h.unit}` : `${h.unit}, ${h.weapon.split(" · ")[0].toLowerCase()}`;
+  return `${hv[3].toFixed(0)}% · ${fmt(hv[2])}${what} harvested by ${fmt(hv[1])} hunter${hv[1] === 1 ? "" : "s"} afield${hv[0] ? ` (${fmt(hv[0])} licenses)` : ""}` +
+    (hv[4] ? `, plus ${fmt(hv[4][1])} white-tailed deer by the ${fmt(hv[4][0])} who hunted white-tails` : "") +
+    ` <span class="na">(WGFD's ${esc(H)} harvest survey for ${esc(where)}; residents and nonresidents together)</span>`;
+}
 const harvCell = hv => hv ? `<span class="big">${hv[3].toFixed(0)}%</span><span class="small">${harvSmall(hv)}</span>` : `<span class="na">—</span>`;
 
 // ---------- columns, sorting, filtering ----------
@@ -1577,7 +1590,8 @@ const noFirstWhere = a => a.second ? `Its tags went to hunters who listed it as 
 const noFirstText = (st, a) => `Nobody applied for this hunt as a 1st choice in ${st.drawYear} (${resWho()}). ${noFirstWhere(a)} 1st-choice application with any points, 0 included, would have drawn. ${nextYear(st)} isn't projected: with no 1st-choice applicants there's nothing to project from, and a single hunter picking it first would change that.`;
 const noFirstCell = (st, a) => `<span class="big" title="${esc(noFirstText(st, a))}">0</span><span class="small" title="${esc(noFirstText(st, a))}">no 1st choice</span>`;
 const notProjCell = (st, a) => `<span class="na" title="${esc(noFirstText(st, a))}">not projected</span>`;
-const noTagsCell = () => `<span class="na">no tags</span>` + (ui.showTrends ? "" : `<span class="small">for ${resWho()}</span>`);
+// Wyoming's pool names are long ("regular-draw nonresidents"): the short form keeps the column narrow.
+const noTagsCell = () => `<span class="na">no tags</span>` + (ui.showTrends ? "" : `<span class="small">for ${curState().pools ? {R: "residents", N: "regular draw", S: "special draw"}[curRes()] : resWho()}</span>`);
 const ptsWord = n => n === 1 ? "point" : "points";
 // Colorado: CPW's cut-off says the licenses reached 2nd+ choices or were left over (a.leftover:
 // the choice reached, 0 = "Leftover"), so guaranteed is 0.
@@ -1657,7 +1671,8 @@ function detailHtml(st, sp, h, a, p, ncol){
       <dt>Hunt #</dt><dd><span class="code">${esc(h.code)}</span>${h.map ? ` · <a href="${esc(h.map)}" target="_blank" rel="noopener">Boundary map</a>` : ""}</dd>
       <dt>${st.drawYear} season${(h.seasons||[]).length > 1 ? "s" : ""}</dt><dd>${seasons || "—"}</dd>
       <dt>Tags</dt><dd>${tagLine}</dd>
-      <dt>${hasHarvest(sp) ? esc(harvYear(sp)) + " harvest" : "Harvest"}</dt><dd>${!hasHarvest(sp) ? (st.state === "WY" ? `Not added for Wyoming yet.` : `CPW's ${esc(sp.short.toLowerCase())} harvest report gives harvest by unit but not how many hunted, so there's no success rate.`)
+      <dt>${hasHarvest(sp) ? esc(harvYear(sp)) + " harvest" : "Harvest"}</dt><dd>${!hasHarvest(sp) ? `CPW's ${esc(sp.short.toLowerCase())} harvest report gives harvest by unit but not how many hunted, so there's no success rate.`
+        : st.state === "WY" ? wyHarvestText(sp, h)
         : !hv ? (sp.harvestByUnit || st.state === "CO" ? "No harvest figure for these units and this season" : "No harvest record for this hunt #")
         : sp.harvestByUnit ? `${hv[3].toFixed(0)}% · ${fmt(hv[2])} harvested by ${fmt(hv[1])} hunter${hv[1] === 1 ? "" : "s"} <span class="na">(CPW's ${esc(harvYear(sp))} harvest survey for unit${/,/.test(h.units || "") ? "s" : ""} ${esc(h.units || h.unit)}, ${sp.harvestAllSeasons ? "all seasons" : "this season"}, all license types combined)</span>`
         : hv[1] == null ? `${hv[3].toFixed(0)}% of permits filled · ${fmt(hv[2])} harvested on ${fmt(hv[0])} permits`
@@ -1879,12 +1894,12 @@ function renderExplain(st, sp){
       [`${D} vs projected`]: pts && !none
         ? `Using the ${D-1} results, project ${D} the same way the ${N} projection works for this species (see "About the ${N} projections" below), then compare with the points it actually took. The number is actual minus projected. 0 is "as projected". Above 0 is "jumped in" (more people moved into the hunt than expected); below 0 is "left". Hover the number for the projected and actual points.`
         : NA(`a random draw has no guaranteed level to compare.`),
-      [`Badges`]: `Once in a lifetime (sheep, goat, bison and antlered or any moose: drawing one ends your chances at that species in Wyoming), General (a nonresident general license, drawn but valid across a region), Limited (WGFD's "limited quota" licenses) and Partial curl (rams limited by horn size). WGFD's report descriptions are cut short; check the regulations for where and when each license is valid.`,
+      [`Badges`]: `Once in a lifetime (sheep, goat, bison and antlered or any moose: drawing one ends your chances at that species in Wyoming), General (a nonresident general license, drawn but valid across a region), Limited (WGFD's "limited quota" licenses) and Partial curl (rams limited by horn size). License descriptions come from WGFD's season regulations; check them for exactly where and when each license is valid.`,
+      [`${H} harvest success`]: `From WGFD's ${H} harvest surveys, the newest posted: the share of hunters afield (license holders who hunted) who took an animal, for the hunt area and license type, residents and nonresidents together. Nonresident general licenses use WGFD's table for their region.` +
+        (sp.key === "deer" ? ` WGFD reports mule deer and white-tailed deer separately, so deer shows mule deer success, except white-tailed licenses, which show white-tailed. The hunt detail adds the white-tailed deer the same licenses took.` : ""),
     };
     items.forEach(it => { if (wy[it[0]] !== undefined) it[1] = wy[it[0]]; });
-    // No harvest figures for Wyoming yet: no harvest column, so no harvest note.
-    const hvAt = items.findIndex(it => it[0] === `${H} harvest success`);
-    if (!hasHarvest(sp) && hvAt >= 0) items.splice(hvAt, 1);
+    items.push([`Season dates`, `From WGFD's ${D} season regulations (chapters 5 to 9 and 15). "Archery" is the special archery season, which also needs an archery license. Where one license has windows with different limits (an antlerless-only late season, or only part of the area), the hunt detail says how each differs. Nonresident general licenses follow the general season of whichever hunt area you hunt, so they show no dates.`]);
     items.push([`Resident, regular, special`, `Wyoming draws residents, regular nonresidents and special nonresidents (a higher fee for the same licenses) separately, each with its own licenses and points. The switch above the table picks the pool. Sheep, moose, goat and bison have no special draw.`]);
     items.push([`Hunts shown`, `Licenses for any or antlered animals: any elk, antlered and any deer, any antelope, antlered and any moose, rams, any goat and any bison, plus the nonresident general licenses (elk by region since 2024, deer by region). Cow/calf, doe/fawn, ewe/lamb and the reduced-price licenses aren't shown, nor are landowner draws.`]);
   }
