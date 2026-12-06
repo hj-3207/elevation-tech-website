@@ -22,7 +22,7 @@ Limited-entry elk, deer and pronghorn; general-season deer; the once-in-a-lifeti
   - the tags and notes CSVs you edit
   - `raw/` downloads, kept for a rolling 5 years
 - `img/drawodds-*.png` — species icons, app icon and screenshot.
-- `img/drawodds-og-utah.jpg`, `img/drawodds-og-states.jpg` — link-preview cards (1200×630), made from `tools/draw-odds/og-card.html` with headless Edge.
+- `img/drawodds-og-utah.jpg`, `-colorado.jpg`, `-wyoming.jpg`, `-states.jpg` — link-preview cards (1200×630), made from `tools/draw-odds/og-card.html` with headless Edge.
 - `tools/draw-odds/picker.html`, `states.json`, `west-map.json` — the state picker (`draw-odds.html`): the map page, the list of states (set `live` when a state is ready), and the map outlines.
 
 ## Pages

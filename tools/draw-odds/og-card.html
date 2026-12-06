@@ -1,8 +1,10 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <!-- Source for the 1200x630 link-preview images (og:image):
        og-card.html          -> img/drawodds-og-utah.jpg   (Utah page)
        og-card.html?states   -> img/drawodds-og-states.jpg (the state picker, draw-odds.html)
-     Render with headless Edge (add --allow-file-access-from-files for ?states):
+       og-card.html?colorado -> img/drawodds-og-colorado.jpg
+       og-card.html?wyoming  -> img/drawodds-og-wyoming.jpg
+     Render with headless Edge (add --allow-file-access-from-files for ?states, ?colorado and ?wyoming):
        msedge --headless=new --hide-scrollbars --window-size=1200,630 --screenshot=out.png "file:///.../tools/draw-odds/og-card.html"
      then save as JPEG. A new state needs its own card: copy the Utah text. -->
 <html><head><meta charset="utf-8">
@@ -47,6 +49,18 @@ if (location.search.indexOf("colorado") >= 0){
   s.innerHTML = '<iframe id="cof" src="../../draw-odds-colorado.html?sp=elk&q=10&h=EE010O1A" scrolling="no" style="position:absolute;left:-14px;top:0;width:1200px;height:1700px;border:0"></iframe>';
   // Hide the page's fixed nav and banner inside the frame (same folder, file access allowed).
   document.getElementById("cof").addEventListener("load", e => {
+    try { const d = e.target.contentDocument; const st = d.createElement("style");
+      st.textContent = "nav,.build-banner{display:none!important}"; d.head.appendChild(st); } catch(err){}
+  });
+}
+// og-card.html?wyoming makes img/drawodds-og-wyoming.jpg: the Wyoming elk table (nonresident
+// regular draw, which uses preference points), Area 16 type 1.
+if (location.search.indexOf("wyoming") >= 0){
+  document.querySelector("h1").innerHTML = "Wyoming<b>Draw Odds</b>";
+  document.querySelector("p").innerHTML = "Points it took to draw, <b>your odds</b> (preference and random draws, resident and nonresident) and next year's projections for every Wyoming big game hunt.";
+  const s = document.querySelector(".shot");
+  s.innerHTML = '<iframe id="wyf" src="../../draw-odds-wyoming.html?sp=elk&res=N&q=16&h=E-016-1" scrolling="no" style="position:absolute;left:-14px;top:0;width:1200px;height:1700px;border:0"></iframe>';
+  document.getElementById("wyf").addEventListener("load", e => {
     try { const d = e.target.contentDocument; const st = d.createElement("style");
       st.textContent = "nav,.build-banner{display:none!important}"; d.head.appendChild(st); } catch(err){}
   });

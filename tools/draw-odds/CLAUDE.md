@@ -45,7 +45,7 @@ python tools/draw-odds/build_utah.py --refresh  # re-download PDFs and current-y
 | `tools/draw-odds/states.json` | **The state list:** code, name, page file, `live`, draw system blurb. Flip `live` to true when a state's data and page are ready. Drives the map, the list and every page's switcher. |
 | `tools/draw-odds/west-map.json` | State outlines (SVG paths, Albers) for the map. Made by `make_map.py` from us-atlas (US Census, public domain); only rerun to add or drop a state. |
 | `tools/draw-odds/build_utah.py` | Downloads and parses Utah, fits drop-ins, writes the data JSON, builds every state page and the picker (`build_page`, `build_picker`), prunes old years. A new state will need its own fetch/parse script that writes `data/draw-odds/<code>-<year>.json`. |
-| `tools/draw-odds/og-card.html` | Source of the link-preview images: `img/drawodds-og-utah.jpg` and (`?states`) `img/drawodds-og-states.jpg`. |
+| `tools/draw-odds/og-card.html` | Source of the link-preview images: `img/drawodds-og-utah.jpg`, and with `?states`, `?colorado` or `?wyoming` the picker's, Colorado's and Wyoming's (`img/drawodds-og-<name>.jpg`). |
 | `tools/draw-odds/README.md` | Shorter how-to notes. Keep in sync with this file. |
 | `draw-odds.html`, `draw-odds-utah.html` | **Generated.** The published picker and Utah page. |
 | `data/draw-odds/utah-2026.json` | Compact data the page uses (what `build_page()` injects). |
@@ -505,8 +505,7 @@ Both live in `build_wyoming.py` ("harvest and seasons" section). Each year, put 
 - **Page:** `wyHarvestText()` writes the detail line, and the explain notes have WY versions for harvest and season dates. `noTagsCell` uses the short pool names ("for regular draw"), because "for regular-draw nonresidents" pushed elk and deer nonresidents past 1,400 px once the harvest column appeared.
 - **Checked:** spot checks against the PDFs (elk 7-1, 22-1; deer 34-1, Region A; antelope 1-1, 32-2 dates; sheep 5-1; bison 2-1; elk 100-2 dates) all match. Headless check: 110 views on the three pages, no errors, all fit 1,400 px. Utah and Colorado pages differ from before only by the new template lines.
 
-**Not done yet:**
-- A Wyoming link-preview image.
+**Link preview (2026-12-06):** `img/drawodds-og-wyoming.jpg`, from `og-card.html?wyoming`: the nonresident regular-draw elk table for Area 16 type 1 (everyone at 19–20 points drew, 3 of 10 at 18, then the random draw), chosen because its cut-off sits in the top rows.
 
 ## Backlog / ideas (owner agreed to "later")
 
