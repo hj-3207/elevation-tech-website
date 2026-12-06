@@ -1,0 +1,685 @@
+"""
+Wyoming data for the Draw Odds pages (stage 1: download and parse; --assemble: build the page data).
+
+Wyoming Game and Fish (WGFD) publishes one "Demand Report" PDF per species, draw and pool on
+https://wgfd.wyo.gov/licenses-applications/draw-results-odds, 2021 on:
+  - Preference-point draw (nonresident elk/deer/antelope, regular and special; resident and
+    nonresident moose and bighorn sheep): per hunt, the points-draw quota (75% of the
+    licenses), then one row per point level from the top: remaining quota, issued, points,
+    1st-choice applicants, odds. "< N" rows are party applications (points averaged); the
+    last row lumps everyone below the last level that drew.
+  - Random draw (the other 25%; residents' elk/deer/antelope, goat and bison are all random):
+    per hunt the quota and 1st/2nd/3rd-choice applicants. No issued counts.
+
+The PDFs are small but many (about 27 a year), so they are kept OUTSIDE the repo in the
+owner's OneDrive (PDF_DIR). The repo keeps only the parsed tables:
+    data/draw-odds/raw/wyoming_<species>_<year>.json
+    data/draw-odds/raw/wyoming_sources.json            (where each file came from)
+
+Run:
+    python -P tools/draw-odds/build_wyoming.py            # download what's missing, parse what's new
+    python -P tools/draw-odds/build_wyoming.py --reparse  # re-parse every PDF (after a parser change)
+    python -P tools/draw-odds/build_wyoming.py --assemble # data/draw-odds/wy-2026.json + preview page
+See tools/draw-odds/CLAUDE.md (Wyoming).
+"""
+import argparse, html as htmllib, json, math, re, sys, urllib.request
+from pathlib import Path
+
+TOOL = Path(__file__).resolve().parent
+ROOT = TOOL.parent.parent
+RAW = ROOT / "data" / "draw-odds" / "raw"
+PDF_DIR = Path(r"C:\Users\hayden.j\OneDrive\Documents\Hunting\DrawOddsData\wyoming")
+
+ODDS_PAGE = "https://wgfd.wyo.gov/licenses-applications/draw-results-odds"
+YEARS = range(2022, 2027)          # rolling 5 draws, like Utah and Colorado
+UA = {"User-Agent": "Mozilla/5.0 (draw-odds builder)"}
+
+# WGFD's species headings -> our species keys.
+SPECIES_HEAD = {"antelope": "antelope", "deer": "deer", "elk": "elk", "bighorn sheep": "sheep",
+                "moose": "moose", "mountain goat": "goat", "wild bison": "bison"}
+# Pool: R resident, N nonresident (regular), S nonresident special.
+POOL = {"resident": "R", "nonresident": "N", "non-resident": "N", "nonresident special": "S"}
+
+
+def get(url, tries=4):
+    import time
+    for i in range(tries):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r:
+                return r.read()
+        except Exception as e:
+            if i == tries - 1:
+                raise
+            print(f"  ! {e}; retrying in {10 * (i + 1)} s", file=sys.stderr)
+            time.sleep(10 * (i + 1))
+
+
+def discover(page_html=None):
+    """{(species, year, draw, pool): media id} from the odds page. draw: pts | rand.
+    The page nests: h4 year > h2 species > <strong> category > links named by pool."""
+    h = page_html or get(ODDS_PAGE).decode("utf-8", "ignore")
+    cut = h.find("Leftover drawing odds")
+    if cut > 0:
+        h = h[:cut]
+    tok = re.compile(r'<h4[^>]*>\s*(20\d\d)\s*</h4>|<h2[^>]*>(.*?)</h2>|<strong>(.*?)</strong>'
+                     r'|<a [^>]*?href="/(?:es/)?media/(\d+)/download[^"]*"[^>]*>(.*?)</a>', re.S)
+    found, year, sp, cat = {}, None, None, None
+    for m in tok.finditer(h):
+        y, head, strong, mid, label = m.groups()
+        if y:
+            year, sp, cat = int(y), None, None
+        elif head is not None:
+            sp, cat = SPECIES_HEAD.get(re.sub(r"<[^>]+>|\s+", " ", htmllib.unescape(head)).strip().lower()), None
+        elif strong is not None:
+            cat = re.sub(r"<[^>]+>|\s+", " ", htmllib.unescape(strong)).strip().lower()
+        elif mid and year in YEARS and sp:
+            label = re.sub(r"<[^>]+>|\s+", " ", htmllib.unescape(label)).strip().lower()
+            pool = POOL.get(label)
+            if not pool:
+                continue
+            # Goat has no category; bison's is "Bison"/"Bull Bison" (skip "Cow Bison"). Antlered
+            # and any-sex licenses come from the random and preference-point draws; doe/fawn,
+            # cow/calf, ewe/lamb and landowner draws are left out (the owner's choice).
+            if sp == "goat" and cat is None:
+                draw = "rand"
+            elif sp == "bison" and cat in ("bison", "bull bison"):
+                draw = "rand"
+            elif cat == "random draw":
+                draw = "rand"
+            elif cat == "preference points":
+                draw = "pts"
+            else:
+                continue
+            found.setdefault((sp, year, draw, pool), int(mid))
+    return found
+
+
+# --------------------------------------------------------------------------- parsing
+HEADER = re.compile(r"^(Demand Report|.*Wyoming Game and Fish|Fiscal Division|Hunt Hunt|Area Type|----|AM$|PM$|Date: |Time: |Page: |\d{1,2}$)")
+# Preference-point rows. A hunt's first row starts with its area, type and description;
+# description text is how a hunt start is told from a continuation row (which can also open
+# with a 3-digit number: the remaining quota).
+PT_START = re.compile(r"^(\S+) (?:(\d{1,2}) )?([A-Za-z].*?) ((?:\d+ )*(?:<=? ?)?\d+(?: \d+)*) (\d+\.\d\d)%$")
+PT_CONT = re.compile(r"^((?:\d+ )*(?:<=? ?)?\d+(?: \d+)*) (\d+\.\d\d)%$")
+RAND_ROW = re.compile(r"^(\S+) (?:(\d{1,2}) )?(.*?) ?(\d+) (\d+) (\d+) (\d+)$")
+
+
+def _nums(s, second):
+    """'4 0 < 18 0' -> (remaining, issued, kind, pts, apps). kind: '' | '<' | '<='.
+    Moose reports add a 2nd-choice column after the applicants (second=True)."""
+    m = re.match(r"^((?:\d+ )*)(<=?)? ?(\d+)((?: \d+)*)$", s.strip())
+    pre = [int(x) for x in m.group(1).split()]
+    kind = m.group(2) or ""
+    post = [int(x) for x in m.group(4).split()]
+    if kind:
+        pts = int(m.group(3))
+    else:
+        # No "<": the points value is the 3rd number (remaining, issued, pts, apps[, 2nd]).
+        allv = pre + [int(m.group(3))] + post
+        need_post = 2 if second else 1
+        pts = allv[-1 - need_post]
+        pre, post = allv[:-1 - need_post], allv[-need_post:]
+    apps = post[0] if post else 0
+    rem = pre[0] if pre else 0
+    issued = pre[1] if len(pre) > 1 else None
+    return rem, issued, kind, pts, apps
+
+
+def pdf_lines(path):
+    import pdfplumber
+    with pdfplumber.open(path) as pdf:
+        for pg in pdf.pages:
+            for ln in (pg.extract_text() or "").splitlines():
+                ln = re.sub(r"\s+", " ", ln).strip()
+                if ln and not HEADER.match(ln):
+                    yield ln
+
+
+def parse_points(path):
+    """{hunt: {"desc", "quota", "rows": [[kind, pts, apps, drew]]}} top level down.
+    drew comes from the remaining-quota column (remaining here minus remaining on the next
+    row), which is exact; the odds column is a cross-check. The issued column is not used:
+    it is off on some party rows (2026 NR elk 7-2 '< 4': 7 issued with 3 left, odds 3 of 7)."""
+    second = False
+    import pdfplumber
+    with pdfplumber.open(path) as pdf:
+        second = "Second Choice" in (pdf.pages[0].extract_text() or "")
+    hunts, cur, bad = {}, None, []
+    for ln in pdf_lines(path):
+        m = PT_START.match(ln)
+        if m:
+            area, typ, desc, nums, odds = m.groups()
+            key = f"{area}-{typ}" if typ else area      # general regions: "A", "GEN", "E"
+            cur = hunts.setdefault(key, {"desc": desc.strip(" ;,"), "quota": None, "rows": []})
+            rem, issued, kind, pts, apps = _nums(nums, second)
+            cur["quota"] = rem
+            cur["rows"].append([kind, pts, apps, None, rem, float(odds)])
+            continue
+        m = PT_CONT.match(ln)
+        if m and cur is not None:
+            rem, issued, kind, pts, apps = _nums(m.group(1), second)
+            cur["rows"].append([kind, pts, apps, None, rem, float(m.group(2))])
+            continue
+        bad.append(ln)
+    for key, h in hunts.items():
+        rows = h["rows"]
+        for i, r in enumerate(rows):
+            if i + 1 < len(rows):
+                r[3] = r[4] - rows[i + 1][4]
+            else:
+                r[3] = min(r[4], round(r[5] / 100 * r[2]))
+        h["rows"] = [[k, p, a, d] for k, p, a, d, rem, o in rows]
+        h["check"] = [round(o / 100 * a) if a else None for k, p, a, d, rem, o in rows]
+    return hunts, bad
+
+
+def parse_random(path):
+    """{hunt: {"desc", "quota", "apps": [1st, 2nd, 3rd]}}."""
+    hunts, bad = {}, []
+    for ln in pdf_lines(path):
+        m = RAND_ROW.match(ln)
+        if not m:
+            bad.append(ln); continue
+        area, typ, desc, q, a1, a2, a3 = m.groups()
+        if typ is None and not re.match(r"^[A-Za-z]", desc or ""):
+            bad.append(ln); continue
+        key = f"{area}-{typ}" if typ else area
+        hunts[key] = {"desc": (desc or "").strip(" ;,"), "quota": int(q), "apps": [int(a1), int(a2), int(a3)]}
+    return hunts, bad
+
+
+def verify_points(hunts):
+    """Problems: drew > applicants, drew disagreeing with the odds column, quota overrun."""
+    probs = []
+    for k, h in hunts.items():
+        tot = 0
+        for (kind, p, a, d), chk in zip(h["rows"], h["check"]):
+            tot += d
+            if d < 0 or (a and d > a):
+                probs.append(f"{k} {kind}{p}: drew {d} of {a}")
+            elif chk is not None and abs(chk - d) > 0 and not (d == 0 and a == 0):
+                probs.append(f"{k} {kind}{p}: drew {d} vs odds {chk}")
+        if h["quota"] is not None and tot > h["quota"]:
+            probs.append(f"{k}: drew {tot} > quota {h['quota']}")
+    return probs
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--reparse", action="store_true")
+    ap.add_argument("--page", help="saved copy of the odds page (instead of fetching it)")
+    args = ap.parse_args()
+    PDF_DIR.mkdir(parents=True, exist_ok=True)
+    RAW.mkdir(parents=True, exist_ok=True)
+    page = Path(args.page).read_text(encoding="utf-8", errors="ignore") if args.page else None
+    found = discover(page)
+    print(f"found {len(found)} reports on the odds page")
+    src_f = RAW / "wyoming_sources.json"
+    sources = json.loads(src_f.read_text(encoding="utf-8")) if src_f.exists() else {}
+    by_sp_year = {}
+    for (sp, y, draw, pool), mid in sorted(found.items()):
+        name = f"{y}_{sp}_{draw}_{pool}.pdf"
+        dest = PDF_DIR / name
+        url = f"https://wgfd.wyo.gov/media/{mid}/download"
+        if not dest.exists():
+            body = get(url)
+            if not body.startswith(b"%PDF"):
+                print(f"  ! {name}: not a PDF ({url})"); continue
+            dest.write_bytes(body)
+            print(f"  downloaded {name} ({len(body) // 1024} KB)")
+        sources[name] = url
+        by_sp_year.setdefault((sp, y), []).append((draw, pool, dest))
+    src_f.write_text(json.dumps(dict(sorted(sources.items())), indent=1), encoding="utf-8")
+    for (sp, y), files in sorted(by_sp_year.items()):
+        out = RAW / f"wyoming_{sp}_{y}.json"
+        if out.exists() and not args.reparse:
+            continue
+        data, notes = {}, []
+        for draw, pool, path in sorted(files):
+            if draw == "pts":
+                hunts, bad = parse_points(path)
+                notes += [f"{path.name}: {p}" for p in verify_points(hunts)]
+            else:
+                hunts, bad = parse_random(path)
+            notes += [f"{path.name}: unparsed '{b}'" for b in bad]
+            for h in hunts.values():
+                h.pop("check", None)
+            data[f"{draw}_{pool}"] = hunts
+        out.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+        n = {k: len(v) for k, v in data.items()}
+        print(f"  {sp} {y}: {n}" + (f"  ({len(notes)} notes)" if notes else ""))
+        for t in notes[:40]:
+            print("     " + t.encode("ascii", "replace").decode())
+
+
+# --------------------------------------------------------------------------- assemble
+# key, label, short, icon, pools, no-points pools, rand rule
+#   rand "wy":   preference points; 75% of the licenses go top points down, the other 25% at
+#                random to everyone left, one equal chance each (points don't count there).
+#   rand "flat": no points at all (goat, bison): one random draw.
+SPECIES = [
+    ("elk", "Elk (any and antlered)", "Elk", "img/drawodds-elk.png", "RNS", "R", "wy"),
+    ("deer", "Deer (any and antlered)", "Deer", "img/drawodds-deer.png", "RNS", "R", "wy"),
+    ("antelope", "Antelope (pronghorn, any)", "Antelope", "img/drawodds-pronghorn.png", "RNS", "R", "wy"),
+    ("moose", "Moose (any and antlered)", "Moose", "img/drawodds-moose.png", "RN", "", "wy"),
+    ("sheep", "Bighorn Sheep (rams)", "Sheep", "img/drawodds-bighorn.png", "RN", "", "wy"),
+    ("goat", "Mountain Goat", "Mtn Goat", "img/drawodds-goat.png", "RN", "RN", "flat"),
+    ("bison", "Wild Bison (any)", "Bison", "img/drawodds-bison.png", "RN", "RN", "flat"),
+]
+POOL_NAMES = [["R", "Resident"], ["N", "Nonres regular"], ["S", "Nonres special"]]
+# Antlered/any licenses only (the owner's choice): cow/calf, doe/fawn, ewe/lamb, antlerless
+# and "spike or antlerless" are left out. (Types 6-8, the reduced-price licenses, are all
+# cow/calf or doe/fawn and come from other reports, which aren't read.)
+EXCLUDE = re.compile(r"^(LIMITED QUOTA,? ?)?(ANTLERLESS|ANTERLESS|SPIKE OR ANTLERLES|COW|DOE|EWE)")
+LETTER = {"elk": "E", "deer": "D", "antelope": "A", "moose": "M", "sheep": "S", "goat": "G", "bison": "B"}
+OIAL = {"sheep", "goat", "bison"}            # once in a lifetime (moose: type 1, see hunt_notes)
+
+
+def wy_rows(h, rand):
+    """Page rows [pts, apps, drew, drew by points(, hidden levels)] high to low for one pool's
+    points report h, plus the random draw (rand: that pool's random-report row, or None).
+    - Party rows ("< N": averaged points between N-1 and N) are at N - 0.5.
+    - The last row of a competitive hunt lumps everyone below the last level that drew
+      ("< 14": 13 and under, "<= 3": 3 and under). It sits at its top level (13, 3) and
+      carries an estimate of how those applicants spread over the levels (hidden_levels).
+    - The random draw's winners aren't reported by level; they're spread over the rows
+      by how many missed in the points draw there (everyone left has the same chance)."""
+    rr = h["rows"]
+    rows = []
+    for i, (kind, p, a, d) in enumerate(rr):
+        lump = i == len(rr) - 1 and kind
+        pts = (p - 1 if kind == "<" else p) if lump else (p - 0.5 if kind == "<" else p)
+        rows.append([pts, a, d, d] + ([None] if lump else []))
+    rows = [r for r in rows if r[1] > 0]
+    if rand and rand["quota"] > 0:
+        losers = [r[1] - r[3] for r in rows]
+        apps1 = rand["apps"][0] or sum(losers)
+        won = min(rand["quota"], apps1, sum(losers))
+        for r, n in zip(rows, _spread(won, losers)):
+            r[2] = r[3] + n
+    for r in rows:
+        if len(r) > 4:
+            r[4] = hidden_levels(rows, r)
+    return rows
+
+
+def _spread(total, weights):
+    """Split an integer total over weights (largest remainder), never above each weight."""
+    s = sum(weights)
+    if not s or total <= 0:
+        return [0] * len(weights)
+    total = min(total, s)
+    raw = [total * w / s for w in weights]
+    out = [int(v) for v in raw]
+    for i in sorted(range(len(raw)), key=lambda i: -(raw[i] - out[i]))[:total - sum(out)]:
+        out[i] += 1
+    return out
+
+
+def hidden_levels(rows, lump):
+    """Estimate [[level, applicants]] for the lumped last row (everyone below the last level
+    WGFD lists). Each level down holds more than the one above it, growing by the ratio of
+    the two lowest listed levels (capped at 3x, at least flat), until the lump is used up;
+    whatever is left is at 0 points. Picked by backtest over 2023-2026 (flat, the average of
+    2-3 levels, and party rows counted with the level below or left out were all further
+    off; see tools/draw-odds/CLAUDE.md, Wyoming)."""
+    top, rem = int(lump[0]), float(lump[1])
+    b = {}
+    for r in rows:
+        if r is not lump:
+            # A party row (13.5) counts with the level above it (14). Counted with the level
+            # below, the lowest bucket can be a party row alone (elk Region W special 2026:
+            # "< 4", 49 people, against 228 at 4), and the lump spread far too thin.
+            k = math.ceil(r[0])
+            b[k] = b.get(k, 0) + r[1]
+    lv = sorted(b)
+    if lv:
+        b0 = b[lv[0]]
+        b1 = b[lv[1]] if len(lv) > 1 else b0
+        g = min(3.0, max(1.0, b0 / b1 if b1 else 1.0))
+        d = b0
+    else:
+        g, d = 1.0, rem / (top + 1)
+    out = []
+    for lvl in range(top, -1, -1):
+        if rem <= 1e-9:
+            break
+        d *= g
+        take = rem if lvl == 0 else min(d, rem)
+        out.append([lvl, round(take, 1)])
+        rem -= take
+    return out
+
+
+# --- the page's draw (template.html: nextPool, withDropins, drawModel, analyze), in Python
+def next_pool(rows, flat=False):
+    if flat:
+        n = sum(r[1] for r in rows)
+        return [(0, n)] if n > 0 else []
+    m, zero = {}, 0.0
+    for r in rows:
+        if len(r) > 4 and r[4]:
+            # Lumped row: its levels move up one, each missing in the row's share. WGFD hides
+            # the 0-point count in it, so the new applicants are as many as drew: the pool
+            # keeps its size. (The spread's 0 level is only what's left over; using it shrank
+            # big pools, elk Region W special 1,690 -> 630 for 1,074 licenses.)
+            keep = 1 - r[2] / r[1]
+            for lvl, c in r[4]:
+                if c * keep > 0:
+                    m[lvl + 1] = m.get(lvl + 1, 0) + c * keep
+            zero += sum(x[2] for x in rows)
+            continue
+        u = r[1] - r[2]
+        if u > 0:
+            m[r[0] + 1] = m.get(r[0] + 1, 0) + u
+        if r[0] == 0:
+            zero += r[1]
+    if zero:
+        m[0] = m.get(0, 0) + zero
+    return sorted(m.items(), key=lambda x: -x[0])
+
+
+def with_dropins(pool, bonus, d):
+    if not d or not bonus:
+        return pool
+    left, split = bonus, None
+    for p, c in pool:
+        if c <= 0:
+            continue
+        if left > 0 and c <= left:
+            left -= c; continue
+        split = p; break
+    if split is None:
+        return pool
+    m = dict(pool)
+    for i, rate in enumerate(d):
+        if rate > 0:
+            k = math.floor(split) + i + 1
+            m[k] = m.get(k, 0) + rate * bonus
+    return sorted(m.items(), key=lambda x: -x[0])
+
+
+def bonus_guar(pool, bonus):
+    """drawModel's guaranteed level for a points round of `bonus` tags (None: random only)."""
+    if bonus <= 0:
+        return None
+    left, guar, split, k = bonus, None, None, 0
+    for p, c in pool:
+        if split is None and left > 0 and c <= left:
+            left -= c; guar = p; continue
+        if split is None:
+            split, k, left = p, left, 0
+            break
+    if split is None:                      # everyone would draw: the lowest level (as drawModel)
+        return 0 if guar is None else math.ceil(guar)
+    if k > 0 or guar is None:
+        return math.floor(split) + 1
+    return math.ceil(guar)
+
+
+def actual_guar(rows):
+    """analyze()'s guaranteed level (bonus branch: by-points draws, r[3])."""
+    rows = sorted([r for r in rows if r[1] > 0], key=lambda r: -r[0])
+    idx = max((i for i, r in enumerate(rows) if r[3] > 0), default=None)
+    if idx is None:
+        return None
+    low = rows[idx]
+    if low[3] < low[1]:
+        split, guar = low, rows[idx - 1] if idx > 0 else None
+    else:
+        guar, split = low, rows[idx + 1] if idx + 1 < len(rows) else None
+    if split is not None and (split[3] > 0 or guar is None):
+        return math.floor(split[0]) + 1
+    return math.ceil(guar[0]) if guar is not None else None
+
+
+PROJ_K = 10   # like Colorado: by-points tags of weight pulling a hunt's own jumper rate toward the species rate
+
+
+def choose_projection(sp, draw_year):
+    """Per pool: next year's draw from this year's (winners out, everyone else +1 point, the
+    same new 0-point applicants, the lumped row spread by hidden_levels), with jumpers
+    (people above the projected split that pool can't explain) per points tag:
+      plain    none
+      species  one rate for the species and pool
+      E        each hunt's own history, shrunk toward the species rate (PROJ_K)
+    Scored by a strict forecast (each year from earlier years only) on hunts that were
+    competitive the year before; lowest average miss in guaranteed points wins, ties to
+    the simpler. Also scores two rules of thumb for the notes: "same as last year" and
+    "+1 a year"."""
+    sp["proj"] = {}
+    for res in sp["pools"]:
+        if res in sp["noPts"]:
+            continue
+        samples = []
+        for h in sp["hunts"]:
+            years = {int(y): t[res] for y, t in (h.get("hist") or {}).items() if t.get(res)}
+            if h["rows"].get(res):
+                years[draw_year] = h["rows"][res]
+            tags = {int(y): t["q"][res][1] for y, t in (h.get("hist") or {}).items() if t.get("q", {}).get(res)}
+            tags[draw_year] = h["quota"].get(res, [0, 0, 0])[1]
+            for y in sorted(years):
+                prev, cur = years.get(y - 1), years[y]
+                if not prev or not cur or not tags.get(y):
+                    continue
+                g0, g1 = actual_guar(prev), actual_guar(cur)
+                if not g0 or g1 is None:            # not competitive last year
+                    continue
+                samples.append({"code": h["code"], "y": y, "prev": prev, "cur": cur, "bonus": tags[y], "act": g1, "g0": g0})
+
+        def extras(s):
+            pool = next_pool(s["prev"])
+            left, split = s["bonus"], None
+            for p, c in pool:
+                if left > 0 and c <= left:
+                    left -= c; continue
+                split = p; break
+            if split is None:
+                return None
+            pb, ab = {}, {}
+            for p, c in pool:
+                pb[math.floor(p)] = pb.get(math.floor(p), 0) + c
+            # Listed levels only: the lumped row's spread is an estimate, and counting it
+            # as jumpers inflated them (elk N: miss 2.76 vs 1.85 with none, 2026-12-05).
+            for r in s["cur"]:
+                if len(r) <= 4:
+                    ab[math.floor(r[0])] = ab.get(math.floor(r[0]), 0) + r[1]
+            e = [0.0] * 4
+            for L in set(pb) | set(ab):
+                if L > math.floor(split):
+                    e[min(L - math.floor(split), 4) - 1] += ab.get(L, 0) - pb.get(L, 0)
+            return e
+
+        for s in samples:
+            s["ex"] = extras(s)
+
+        def rates(train):
+            ex, t, byh = [0.0] * 4, 0.0, {}
+            for s in train:
+                if s["ex"] is None:
+                    continue
+                t += s["bonus"]
+                b = byh.setdefault(s["code"], [[0.0] * 4, 0.0])
+                b[1] += s["bonus"]
+                for k in range(4):
+                    ex[k] += s["ex"][k]; b[0][k] += s["ex"][k]
+            return [max(0.0, x / t) if t else 0.0 for x in ex], byh
+
+        def own(byh, code, dsp):
+            E, T = byh.get(code, [[0.0] * 4, 0.0])
+            return [max(0.0, (E[k] + PROJ_K * dsp[k]) / (T + PROJ_K)) for k in range(4)]
+
+        years = sorted({s["y"] for s in samples})
+        err = {"plain": [], "species": [], "E": [], "same": [], "plus1": []}
+        for y in years[1:]:
+            dsp, byh = rates([s for s in samples if s["y"] < y])
+            for s in samples:
+                if s["y"] != y:
+                    continue
+                pool = next_pool(s["prev"])
+                g = lambda d: bonus_guar(with_dropins(pool, s["bonus"], d), s["bonus"])
+                err["plain"].append(s["act"] - g(None))
+                err["species"].append(s["act"] - g(dsp))
+                err["E"].append(s["act"] - g(own(byh, s["code"], dsp)))
+                err["same"].append(s["act"] - s["g0"])
+                err["plus1"].append(s["act"] - s["g0"] - 1)
+        if not err["plain"]:
+            continue
+        mae = {k: round(sum(abs(x) for x in v) / len(v), 3) for k, v in err.items()}
+        bias = {k: round(sum(v) / len(v), 2) for k, v in err.items()}
+        exact = {k: round(sum(1 for x in v if x == 0) / len(v), 3) for k, v in err.items()}
+        method = min(["plain", "species", "E"], key=lambda k: mae[k])
+        dsp, byh = rates(samples)
+        sp["proj"][res] = {"method": method, "d": [round(x, 4) for x in dsp] if method != "plain" else None,
+                           "mae": mae, "bias": bias, "exact": exact, "n": len(err["plain"]),
+                           "years": f"{years[1]}–{years[-1]}"}
+        if method == "E":
+            for h in sp["hunts"]:
+                if h["code"] in byh:
+                    h.setdefault("jd", {})[res] = [round(x, 4) for x in own(byh, h["code"], dsp)]
+        print(f"    projection {sp['short']:<9} {res}: " + "  ".join(f"{k} {v:.2f}" for k, v in mae.items())
+              + f"  -> {method} (n {len(err['plain'])})")
+
+
+def area_label(code):
+    """'007-1' -> ('Area 7', 'Type 1'); 'W' -> ('Region W', 'General'); 'GEN' -> ('Statewide', 'General')."""
+    if "-" in code:
+        a, t = code.split("-")
+        return f"Area {int(a) if a.isdigit() else a}", f"Type {t}"
+    return ("Statewide" if code == "GEN" else f"Region {code}"), "General"
+
+
+def nice_desc(d):
+    """WGFD's report descriptions are capitals cut at 20 characters ('ANY ELK, ARCHERY ONL')."""
+    d = re.sub(r"\s+", " ", d).strip(" ;,.")
+    d = re.sub(r"(?i)\bARCHERY ONL?Y?$", "archery only", d)
+    d = re.sub(r"(?i)^REGION [A-Z] GENERAL$|^GENERAL$", "General license", d)
+    return d[:1] + d[1:].lower() if d.isupper() else d
+
+
+def wtype_of(sp, code, desc):
+    D = desc.upper()
+    if "ARCHERY" in D:
+        return "Archery"
+    if "MUZZLE" in D:
+        return "Muzzleloader"
+    if "HANDGUN" in D:
+        return "Handgun"
+    return "Any weapon"
+
+
+def hunt_notes(sp, code, desc, res_rows):
+    notes = []
+    t = code.split("-")[1] if "-" in code else ""
+    if sp in OIAL or (sp == "moose" and t == "1"):
+        notes.append(["Once in a lifetime", "A once-in-a-lifetime license: drawing it ends your chances at this species in Wyoming"
+                      + (" (moose: antlered or any-moose licenses)" if sp == "moose" else "") + ". Check WGFD's regulations."])
+    if "-" not in code:
+        notes.append(["General", "A nonresident general license, valid in every general-season hunt area of the region"
+                      " (or statewide before 2024), drawn like a limited-quota license. Residents buy theirs over the counter."])
+    if "LIMITED QUOTA" in desc.upper():
+        notes.append(["Limited", "WGFD labels this license 'limited quota'; check the regulations for where and when it's valid."])
+    if "LESS THAN" in desc.upper():
+        notes.append(["Partial curl", "A ram license limited by horn size (WGFD: 'any ram less than ...'); check the regulations."])
+    return notes
+
+
+def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
+    data = {y: {} for y in (*hist_years, year)}
+    for key, *_ in SPECIES:
+        for y in data:
+            f = RAW / f"wyoming_{key}_{y}.json"
+            data[y][key] = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    species = []
+    for key, label, short, icon, pools, nopts, rand in SPECIES:
+        def pool_rows(y, res, code):
+            """(rows, quota [tags, by points, random]) for one hunt, pool and year, or None."""
+            d = data[y][key]
+            if res in nopts:
+                r = (d.get(f"rand_{res}") or {}).get(code)
+                if not r:
+                    return None
+                q, a1 = r["quota"], r["apps"][0]
+                return ([[0, a1, min(q, a1), 0]] if a1 else []), [q, 0, q]
+            p = (d.get(f"pts_{res}") or {}).get(code)
+            r = (d.get(f"rand_{res}") or {}).get(code)
+            if not p:
+                return None
+            rq = r["quota"] if r else 0
+            return wy_rows(p, r), [p["quota"] + rq, p["quota"], rq]
+
+        cur = data[year][key]
+        codes, descs = [], {}
+        for res in pools:
+            for kind in ("pts", "rand"):
+                for code, x in (cur.get(f"{kind}_{res}") or {}).items():
+                    if EXCLUDE.match(x["desc"].upper()):
+                        continue
+                    if "-" not in code and res == "R":
+                        continue           # residents' general licenses are over the counter
+                    if code not in descs:
+                        codes.append(code); descs[code] = x["desc"]
+        hunts = []
+        for code in codes:
+            rows, quota = {}, {}
+            for res in pools:
+                if "-" not in code and res == "R":
+                    continue
+                x = pool_rows(year, res, code)
+                if x:
+                    rows[res], quota[res] = x
+            if not rows or not any(q[0] for q in quota.values()):
+                continue
+            unit, typ = area_label(code)
+            desc = nice_desc(descs[code])
+            # Codes carry a species letter (E-007-1): WGFD's area-type numbers repeat across
+            # species, and the page keys stars and open hunts by state and code.
+            h = {"code": f"{LETTER[key]}-{code}", "unit": unit, "units": "", "weapon": f"{typ} · {desc}" if typ != "General" else "General license",
+                 "seasons": [], "wtype": wtype_of(key, code, desc), "notes": hunt_notes(key, code, descs[code], rows),
+                 "map": "", "quota": quota, "rows": rows}
+            hh = {}
+            for y in hist_years:
+                e = {}
+                for res in pools:
+                    x = pool_rows(y, res, code)
+                    if x and x[0]:
+                        e[res] = x[0]
+                        e.setdefault("q", {})[res] = x[1]
+                if e:
+                    hh[str(y)] = e
+            if hh:
+                h["hist"] = hh
+            hunts.append(h)
+        hunts.sort(key=lambda h: (0 if "-" in h["code"] else 1, h["code"]))
+        sp = {"key": key, "label": label, "short": short, "icon": icon, "system": "bonus", "rand": rand,
+              "pools": list(pools), "noPts": list(nopts), "hunts": hunts}
+        species.append(sp)
+        print(f"  {short}: {len(hunts)} hunts")
+        if rand == "wy":
+            choose_projection(sp, year)
+    # The page reads hist[y][res] as rows; the per-year quotas were only for the backtest.
+    for sp in species:
+        for h in sp["hunts"]:
+            for e in (h.get("hist") or {}).values():
+                e.pop("q", None)
+        sp.setdefault("dropin", {})
+    state = {
+        "state": "WY", "name": "Wyoming", "drawYear": year, "nextYear": year + 1, "nextTags": False,
+        "harvestYear": year - 1, "pools": POOL_NAMES,
+        "sources": {"odds": ODDS_PAGE, "harvest": "", "tags": ""},
+        "species": species,
+    }
+    out = ROOT / "data" / "draw-odds" / f"wy-{year}.json"
+    out.write_text(json.dumps(state, separators=(",", ":")), encoding="utf-8")
+    print(f"  wrote {out.relative_to(ROOT)} ({out.stat().st_size // 1024} KB)")
+    return state
+
+
+if __name__ == "__main__":
+    if "--assemble" in sys.argv:
+        assemble()
+        sys.path.insert(0, str(TOOL))
+        import build_utah as U
+        U.build_preview("WY")      # _preview-wyoming.html (not in git) until Wyoming goes live
+    else:
+        main()

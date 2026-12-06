@@ -389,6 +389,107 @@ The owner's decisions:
 
 **Clean-up rule:** `prune_raw` in build_utah deletes raw files older than draw year − 4 by the year in the name. That includes `colorado_*` files, which is fine while both states run the same 5-year window.
 
+## Wyoming (in progress, started 2026-12-05)
+
+The owner's decisions (2026-12-05):
+- **Species:** elk, deer, antelope (pronghorn), moose, bighorn sheep, mountain goat, bison. Black bear and mountain lion aren't drawn in Wyoming.
+- **Pools:** a three-way switch, **Resident · Nonres regular · Nonres special**, in place of Resident/Nonres. Special and regular are separate nonresident draws for elk, deer and antelope.
+- **License types:** antlered/any only (like Colorado), **plus the nonresident general regions** (elk Regions E/S/W since 2024, one statewide general before; deer Regions A–Y). Leave out cow/calf, doe/fawn, ewe/lamb and the reduced-price types 6, 7 and 8.
+- **Landowner draws:** left out. Landowner licenses come off the top before the public quota; the page should say so.
+- Published under construction (`"building": true`) until the owner has reviewed it, like Colorado.
+
+**Rules** (WGFD Ch. 44, https://wgfd.wyo.gov/media/34010/download; 2026 application booklet https://wgfd.wyo.gov/media/31721/download):
+- **Who has points:** preference points only for nonresident elk, deer and antelope, and for resident and nonresident moose and full-price sheep. Resident elk, deer and antelope are pure random with 3 choices; goat and bison are random for everyone. No bonus points.
+- **The split:** 75% of each hunt's licenses go top points down (rounded up; checked on elk 1-1 7→6+1, 1-4 11→9+2, 7-1 92→69+23, sheep 1 13→10+3). The other 25% are random, and points-draw losers join the random draw with no advantage.
+- **Points:** they count for the 1st choice only; drawing the 1st choice wipes them. Parties average their points to 4 decimals, which gives the reports' "< N" rows. Missing 2 years in a row loses all points.
+- **Nonresident shares:**
+  - Elk: 16%.
+  - Deer and antelope: 20%.
+  - Sheep, moose, goat and bison: 10% (HB0043, from 2023; 2022 used the old split).
+  - For elk, deer and antelope, landowner licenses come out first, then the rest splits 40% special / 60% regular, and each pool splits 75/25.
+- **Once-in-a-lifetime:** sheep types 1/2, moose type 1, goat types 1/2 and bison type 1. Moose and bison type 4 have a 5-year wait.
+
+**Data** (https://wgfd.wyo.gov/licenses-applications/draw-results-odds): one PDF per species, draw and residency, 2021–2026, at `https://wgfd.wyo.gov/media/<id>/download`. The IDs are arbitrary; scrape them from the page.
+- **Points reports:** columns `Hunt Area | Type | Description | Quota | Issued | Pref Points | First Choice Applicants | Odds`. The first row of a hunt carries the code and the points-draw quota; later rows start with the remaining quota. "< N" rows are party averages; the last row ("0 < N" / "0 <= N") lumps everyone below. Moose adds a 2nd-choice column. A continuation row can start with a 3-digit number, so a hunt area needs description text after it.
+- **Random reports:** `Hunt Area | Type | Description | Total Quota | 1st/2nd/3rd Choice Applicants` only, with **no issued counts**. Random odds have to be computed.
+- **Harvest:** https://wgfd.wyo.gov/hunting-trapping/harvest-reports-surveys has one PDF per species and year (2025 newest), with success by hunt area and type.
+- **Seasons and quotas:** in the season chapters per species (elk Ch. 7 etc.) on https://wgfd.wyo.gov/regulations.
+- **Research files:** the 2026-12-05 session scratchpad, `wy_research/`.
+
+### First build (2026-12-05; local, not pushed yet)
+
+**Build:** `tools/draw-odds/build_wyoming.py`.
+- **Stage 1** (`python -P tools/draw-odds/build_wyoming.py`):
+  - Scrapes the report IDs from the odds page (h4 year > h2 species > `<strong>` category > links).
+  - Downloads 135 PDFs (2022–2026) to OneDrive `DrawOddsData\wyoming\<year>_<species>_<pts|rand>_<R|N|S>.pdf`.
+  - Parses them to `data/draw-odds/raw/wyoming_<species>_<year>.json` (about 870 KB); `--reparse` redoes it.
+- **Stage 2** (`--assemble`): writes `data/draw-odds/wy-2026.json` and `_preview-wyoming.html`. `build_utah.py` then builds `draw-odds-wyoming.html` (states.json: `"building": true` plus a notice).
+
+**Parsing:**
+- **Draws per level** come from the remaining-quota column (this row's remaining minus the next row's), which is exact. The "Issued" column is wrong on some party rows: 2026 NR elk 7-2 "< 4" shows 7 issued with 3 left. All rows of all 135 reports agree with WGFD's odds column.
+- **Cross-checks:**
+  - The points quota is 75% of the hunt's total, rounded up, on every hunt and every year. That includes moose and sheep in 2022, so HB0043's 90/10 isn't this split.
+  - The random report's 1st-choice applicants equal the points-draw losers on most hunts. The rest differ by 1–3.
+- **Codes:** species letter + area-type, e.g. `E-007-1`, `S-005-1`. General regions: `E-W`, `D-A` (deer A–Y); elk was a statewide `GEN` in 2022–23. WGFD's numbers repeat across species, and the page keys stars by code; without the letter, starring sheep 005-1 starred elk, antelope and moose 005-1 too.
+- **Filter:** descriptions starting ANTLERLESS (and WGFD's typo ANTERLESS), SPIKE OR ANTLERLESS, COW, DOE or EWE are dropped. Residents' general licenses (over the counter) are skipped.
+
+**Page data (rows `[pts, apps, drew, drew by points, (hidden levels)]`):**
+- **Party rows:** "< N" is stored at N − 0.5 and shown as "<N", with a tooltip.
+- **Lumped last row:** "< 14" means 13 and under, "<= 3" means 3 and under. It's stored at its top level, shown as "13 and under", and carries `r[4]`, an estimated spread over the levels (`hidden_levels`):
+  - Each level down grows by the ratio of the two lowest listed levels, at most 3× and at least flat.
+  - Party rows count with the level above (ceil). With floor, elk Region W special's lowest bucket was a party row alone (49 people against 228 at 4).
+  - The backtest beat flat, 2–3-level averages, floor and whole-points-only.
+- **Random winners** aren't reported by level, so they're spread by points-draw losers (`_spread`). The legend says "Random (spread estimate)".
+- **No-points pools** (residents' elk, deer and antelope; goat and bison) are one row `[0, apps, min(quota, apps), 0]` with quota `[q, 0, q]`.
+- `sp.rand` is `"wy"` (points species) or `"flat"` (goat, bison). `sp.pools` lists the pools; `sp.noPts` lists the no-points pools. `st.pools` is `[["R","Resident"],["N","Nonres regular"],["S","Nonres special"]]`.
+
+**Projection** (`choose_projection`; JS `nextPool` mirrors `next_pool`):
+- The draw itself, as the owner asked for Colorado: winners out, the rest +1 point, the lump spread by its estimate.
+- New 0-point applicants: as many as drew (the pool keeps its size) when the 0 row is hidden in the lump. Otherwise the listed 0-point count. Using the spread's leftover 0 level shrank big pools: elk Region W special went from 1,690 applicants to about 630, for 1,074 licenses ("all would draw").
+- Jumpers: plain, species or E, chosen per species and pool by a strict forecast backtest, as in Colorado.
+- 2026 picks:
+
+  | Species | Pool | Method | Average miss |
+  |---|---|---|---|
+  | Elk | N | species | 1.45 |
+  | Elk | S | species | 1.81 |
+  | Deer | N | E | 1.23 |
+  | Deer | S | E | 2.12 |
+  | Antelope | N | species | 0.93 |
+  | Antelope | S | E | 2.47 |
+  | Moose | R | E | 0.71 |
+  | Moose | N | species | 0.78 |
+  | Sheep | R | plain | 0.90 |
+  | Sheep | N | plain | 0.48 |
+
+- **Honest finding:** two rules of thumb were scored for comparison ("same as last year", "+1 a year"), and they're shown in the notes. They do as well or better on the special pools and antelope:
+  - elk S: same 1.54;
+  - antelope S: same 1.98;
+  - antelope N: +1 0.82;
+  - sheep N: +1 0.13.
+  - Small hunts swing by 6–10 points when a few high-point applicants move (elk 054-1: 17 → 11 → 20).
+  - The draw wins on moose R and the large NR elk and deer hunts. Not yet raised with the owner as a decision.
+
+**Template changes (Utah and Colorado identical to HEAD on all 1,146 and 3,066 rows):**
+- **Residency:** `curRes()` replaces `ui.res` in the data paths; it falls back to a pool the species has (S → N). `resWho()` and `resAdj()` give the wording. `renderSeg()` builds the buttons from `st.pools` and disables pools the species lacks.
+- **Points:** `noPtsPool()` covers residents' elk, deer and antelope.
+- **Draw:** `RAND.wy` = `{w: 1, linear}`.
+- **Half levels:** `Math.floor(split) + 1` / `Math.ceil(guar)` in `analyze` and `drawModel`; jumpers are added from `floor(split)`.
+- **`oddsAt`:** `p > split` counts as drawn (a 14.5 party row over a 14-point split).
+- **`nextPool`:** handles `r[4]`.
+- **Notes:** Wyoming explain items, `wyProjSummary` and `wyProjAll` (with the rules-of-thumb columns), and the hunt-detail tag line per pool.
+
+**Checks:**
+- **JS vs Python:** 2026 and 2027 guaranteed on all 679 points hunt-pools, with 0 mismatches.
+- **Odds:** all between 0 and 1.
+- **Pages:** headless check on all three; every species and pool, trends off and on: no JS errors, fits 1,400 px.
+- **Phone:** screenshots checked.
+
+**Not done yet:**
+- Season dates and full descriptions from the regulation chapters (elk Ch. 7 etc.: area, type, archery and regular dates, quota, limitations).
+- Harvest (2025 reports, Table 3).
+- A Wyoming link-preview image.
+
 ## Backlog / ideas (owner agreed to "later")
 
 - Possibly calibrate pronghorn and general deer differently, since drop-ins didn't help there.
