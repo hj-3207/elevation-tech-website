@@ -620,13 +620,15 @@ def _bonus_round(pool, bonus):
             left -= c; guar = p; continue
         # Mirrors drawModel(): split + 1 when the split group gets some tags.
         return (p + 1 if left > 1e-9 or guar is None else guar), p
-    return (guar if guar is not None else 0), None
+    return 0, None              # everyone draws by points: 0 is guaranteed (drawModel's m.all)
 
 
 def _actual_guar(rows, system):
     rows = sorted([r for r in rows if r[1] > 0], key=lambda r: -r[0])
     if not rows:
         return None
+    if sum(r[2] for r in rows) >= sum(r[1] for r in rows):
+        return 0                # everyone who applied drew (analyze(): the owner's rule, 2026-12-06)
     if system == "bonus":
         idx = max([i for i, r in enumerate(rows) if r[3] > 0], default=-1)
         if idx < 0:

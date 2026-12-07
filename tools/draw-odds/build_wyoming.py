@@ -276,7 +276,7 @@ SPECIES = [
     ("deer", "Deer (any and antlered)", "Deer", "img/drawodds-deer.png", "RNS", "R", "wy"),
     ("antelope", "Antelope (pronghorn, any)", "Antelope", "img/drawodds-pronghorn.png", "RNS", "R", "wy"),
     ("moose", "Moose (any and antlered)", "Moose", "img/drawodds-moose.png", "RN", "", "wy"),
-    ("sheep", "Bighorn Sheep (rams)", "Sheep", "img/drawodds-bighorn.png", "RN", "", "wy"),
+    ("sheep", "Bighorn Sheep", "Sheep", "img/drawodds-bighorn.png", "RN", "", "wy"),
     ("goat", "Mountain Goat", "Mtn Goat", "img/drawodds-goat.png", "RN", "RN", "flat"),
     ("bison", "Wild Bison (any)", "Bison", "img/drawodds-bison.png", "RN", "RN", "flat"),
 ]
@@ -335,12 +335,32 @@ def _spread(total, weights):
 
 def hidden_levels(rows, lump):
     """Estimate [[level, applicants]] for the lumped last row (everyone below the last level
-    WGFD lists). Each level down holds more than the one above it, growing by the ratio of
-    the two lowest listed levels (capped at 3x, at least flat), until the lump is used up;
-    whatever is left is at 0 points. Picked by backtest over 2023-2026 (flat, the average of
-    2-3 levels, and party rows counted with the level below or left out were all further
-    off; see tools/draw-odds/CLAUDE.md, Wyoming)."""
+    WGFD lists).
+    - Usually (_grow_levels): each level down holds more than the one above it, growing by the
+      ratio of the two lowest listed levels (capped at 3x, at least flat), until the lump is
+      used up; the rest is at 0 points. Picked by backtest over 2023-2026.
+    - Thin case: when that leaves more than half the lump at 0, each level down holds as many
+      as the biggest listed level (flat) until the lump is used up. Elk 19-2 nonresident 2026:
+      its lowest listed level held 1 person, so the usual rule put 1 at each level and 54 of 64
+      at 0, and 2027 projected 4 against 11-12 every year; now 12.
+      Second review (2026-12-06): better than the usual rule in every pool (elk N 1.53 -> 1.44,
+      deer S 2.54 -> 2.40, antelope S 2.66 -> 2.58, sheep R 0.98 -> 0.92, sheep N 1.09 -> 0.56).
+      Tested and worse: last year's misses one point up (everywhere, or only in the thin case
+      from last year's printed levels), and the mean listed level instead of the biggest. Last
+      year's rows with its own lump estimate scored well but snowballed (sheep 17-2 resident:
+      74 people put at 2 points)."""
     top, rem = int(lump[0]), float(lump[1])
+    out = _grow_levels(rows, lump, top, rem)
+    if not rem or sum(c for L, c in out if L == 0) <= 0.5 * rem:
+        return out
+    b = {}
+    for r in rows:
+        if r is not lump:
+            b[math.ceil(r[0])] = b.get(math.ceil(r[0]), 0) + r[1]
+    return _grow_levels(rows, lump, top, rem, d0=max(b.values())) if b else out
+
+
+def _grow_levels(rows, lump, top, rem, d0=None):
     b = {}
     for r in rows:
         if r is not lump:
@@ -357,6 +377,8 @@ def hidden_levels(rows, lump):
         d = b0
     else:
         g, d = 1.0, rem / (top + 1)
+    if d0 is not None:
+        g, d = 1.0, d0
     out = []
     for lvl in range(top, -1, -1):
         if rem <= 1e-9:
@@ -427,8 +449,8 @@ def bonus_guar(pool, bonus):
         if split is None:
             split, k, left = p, left, 0
             break
-    if split is None:                      # everyone would draw: the lowest level (as drawModel)
-        return 0 if guar is None else math.ceil(guar)
+    if split is None:                      # everyone would draw: 0 (as drawModel's m.all)
+        return 0
     if k > 0 or guar is None:
         return math.floor(split) + 1
     return math.ceil(guar)
@@ -437,6 +459,8 @@ def bonus_guar(pool, bonus):
 def actual_guar(rows):
     """analyze()'s guaranteed level (bonus branch: by-points draws, r[3])."""
     rows = sorted([r for r in rows if r[1] > 0], key=lambda r: -r[0])
+    if rows and sum(r[2] for r in rows) >= sum(r[1] for r in rows):
+        return 0           # everyone who applied drew (analyze(): the owner's rule, 2026-12-06)
     idx = max((i for i, r in enumerate(rows) if r[3] > 0), default=None)
     if idx is None:
         return None
@@ -501,6 +525,9 @@ def choose_projection(sp, draw_year):
             for r in s["cur"]:
                 if len(r) <= 4:
                     ab[math.floor(r[0])] = ab.get(math.floor(r[0]), 0) + r[1]
+            # Levels inside this year's lumped row count as no one there (negative jumpers).
+            # Leaving them out on both sides was tested in the second review (2026-12-06) and
+            # was no better (sheep R 1.08 -> 1.11, deer N 1.34 -> 1.36), so it stays.
             e = [0.0] * 4
             for L in set(pb) | set(ab):
                 if L > math.floor(split):
@@ -795,31 +822,49 @@ def harvest_tables():
     return hv
 
 
-def hunt_harvest(key, code, desc, hv):
+def hunt_harvest(key, code, desc, hv, areas=None):
     """h.harvest = [licenses sold or None, active hunters, harvested, success %], from the hunt
     area and type's row (residents and nonresidents together). Deer: the mule deer table, with the
     white-tailed deer the same licenses took as a 5th item [active, harvested]; white-tailed
-    licenses (type 3) use the white-tailed table."""
-    k = f"{int(code.split('-')[0]):03d}-{code.split('-')[1]}" if "-" in code else code
+    licenses (type 3) use the white-tailed table.
+    A license valid in several areas (areas, from the season chapter: elk 25-1 is "25, 27")
+    has a row under each area; hunters and harvest are summed over them, the licenses sold
+    come from its own area's row (second review, 2026-12-06: elk 25-1 62.4% -> 53.5%). A hunter
+    who hunted in two of the areas counts in each, as in WGFD's tables."""
+    if "-" not in code:
+        keys = [code]
+    else:
+        typ = code.split("-")[1]
+        keys = [f"{int(code.split('-')[0]):03d}-{typ}"] + [f"{a:03d}-{typ}" for a in (areas or []) if a != int(code.split("-")[0])]
     wt = key == "deer" and "WHITE" in desc.upper()
-    r = (hv.get("deer_wt") if wt else hv.get(key) or {}).get(k)
-    if not r or not r[1] or r[3] is None:
+    tab = (hv.get("deer_wt") if wt else hv.get(key)) or {}
+    rs = [tab.get(k) for k in keys]
+    if not rs[0] or not rs[0][1]:
         return None
-    out = [r[0], round(r[1]), round(r[2]), r[3]]
-    w = (hv.get("deer_wt") or {}).get(k) if key == "deer" and not wt else None
-    if w and w[2]:
-        out.append([round(w[1]), round(w[2])])
+    act = sum(r[1] or 0 for r in rs if r)
+    got = sum(r[2] or 0 for r in rs if r)
+    if not act:
+        return None
+    out = [rs[0][0], round(act), round(got), round(100 * got / act, 1) if len(keys) > 1 else rs[0][3]]
+    if out[3] is None:
+        return None
+    if key == "deer" and not wt:
+        ws = [(hv.get("deer_wt") or {}).get(k) for k in keys]
+        wa, wg = sum(w[1] or 0 for w in ws if w), sum(w[2] or 0 for w in ws if w)
+        if wg:
+            out.append([round(wa), round(wg)])
     return out
 
 
 def _season_chapter(path, sp_of=None):
     """One season chapter's "Hunt areas, season dates and limitations" table ->
-    {(species, "007-1"): [[Archery | Regular, start, end, limitations], ...]}. Columns come from
+    {(species, "007-1"): [[Archery | Regular, start, end, limitations, quota, areas], ...]}, where
+    areas lists every hunt area the license is valid in ([25, 27] for "25, 27"). Columns come from
     the header words (Area Type Opens Closes [Opens Closes] Quota Limitations); the first
     Opens/Closes pair is the special archery season. A limitation wraps onto later lines."""
     import pdfplumber
     out, sp = {}, None
-    cur_type, cur_wins, cur_q, wrap = None, [], None, False
+    cur_type, cur_wins, cur_q, wrap, cur_areas = None, [], None, False, []
     with pdfplumber.open(path) as pdf:
         for pg in pdf.pages:
             cols, last = None, None
@@ -863,10 +908,11 @@ def _season_chapter(path, sp_of=None):
                     quota = int(qw[0].replace(",", "")) if qw else None
                     cur_type, cur_wins, cur_q = type_w[0], wins, quota
                     wrap = " ".join(area_w).endswith(",")
-                    for a in re.findall(r"\d+", " ".join(area_w)):     # "25, 27" or "2, 30"
+                    cur_areas = [int(a) for a in re.findall(r"\d+", " ".join(area_w))]   # shared by the group's records
+                    for a in list(cur_areas):     # "25, 27" or "2, 30"
                         e = out.setdefault((sp, f"{int(a):03d}-{type_w[0]}"), [])
                         for wv in wins:
-                            rec = wv + [" ".join(lim_w), quota]
+                            rec = wv + [" ".join(lim_w), quota, cur_areas]
                             e.append(rec); last.append(rec)
                 elif wrap and last is not None and not dates and not type_w and area_w and re.match(r"^[\d,\s]+$", " ".join(area_w)):
                     # A list of areas that wraps ("110," then "111" on the next line): the same
@@ -874,10 +920,12 @@ def _season_chapter(path, sp_of=None):
                     # a lone number, "7 Closed", but the line above doesn't end with a comma.)
                     wrap = " ".join(area_w).endswith(",")
                     lim_so_far = last[0][3] if last else ""
-                    for a in re.findall(r"\d+", " ".join(area_w)):
+                    more = [int(a) for a in re.findall(r"\d+", " ".join(area_w))]
+                    cur_areas.extend(more)
+                    for a in more:
                         e = out.setdefault((sp, f"{int(a):03d}-{cur_type}"), [])
                         for wv in cur_wins:
-                            rec = wv + [lim_so_far, cur_q]
+                            rec = wv + [lim_so_far, cur_q, cur_areas]
                             e.append(rec); last.append(rec)
                     if lim_w:
                         for rec in last:
@@ -964,8 +1012,18 @@ def where_note(key, code, se):
     rest = main[len(_lim_head(main)):].strip(" ,;")
     if not re.match(r"(?i)(valid|also)\b", rest) or re.fullmatch(r"(?i)valid in the entire area", rest):
         return None
-    main = main[:1].upper() + main[1:]
-    return ["Where valid", f"WGFD's {SEASON_YEAR} regulation for this license: “{main}.”"]
+    cap = lambda s: s[:1].upper() + s[1:]
+    wins = sorted(se.get(f"{key}:{int(code.split('-')[0]):03d}-{code.split('-')[1]}") or [], key=lambda w: (w[1], w[2]))
+    lims = list(dict.fromkeys(w[3] for w in wins))
+    if len(lims) <= 1:
+        return ["Where valid", f"WGFD's {SEASON_YEAR} regulation for this license: “{cap(main)}.”"]
+    # Seasons with different wording (elk 23-1: only the archery window is also valid in Area
+    # 128): each wording with its dates, so the badge doesn't stretch one season over all.
+    M = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+    day = lambda s: f"{M[int(s[5:7]) - 1]} {int(s[8:])}"
+    span = lambda w: f"{day(w[1])}–{day(w[2])}" if w[1][5:7] != w[2][5:7] else f"{day(w[1])}–{int(w[2][8:])}"
+    parts = [f"{', '.join(span(w) for w in wins if w[3] == L)}: “{cap(L)}”" for L in lims]
+    return ["Where valid", f"WGFD's {SEASON_YEAR} regulation for this license, by season. " + "; ".join(parts) + "."]
 
 
 def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
@@ -1032,7 +1090,11 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
             wn = where_note(key, code, SE)
             if wn:
                 h["notes"].insert(0, wn)
-            hv = hunt_harvest(key, code, descs[code], HV)
+            areas = next((w[5] for w in SE.get(f"{key}:{int(code.split('-')[0]):03d}-{code.split('-')[1]}", []) if len(w) > 5 and len(w[5]) > 1), None) if "-" in code else None
+            if areas:
+                # Valid in several hunt areas (elk 25-1: 25 and 27). Listed on the page and found by search.
+                h["units"] = ", ".join(str(a) for a in sorted(set(areas)))
+            hv = hunt_harvest(key, code, descs[code], HV, sorted(set(areas)) if areas else None)
             if hv:
                 h["harvest"] = hv
             hh = {}

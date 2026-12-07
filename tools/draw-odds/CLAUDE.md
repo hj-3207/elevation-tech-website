@@ -91,6 +91,7 @@ Data rows are `[points, applicants, drew (all rounds), drew in bonus round]`. Qu
 - **Guaranteed (2026 column):** **split + 1** whenever the split group drew some tags (bonus tags for bonus hunts; any for preference hunts), even if nobody held that level. Only when tags ran out exactly at a level (nobody below drew) is that level the answer.
   - This is the owner's rule: 10 people at 25 points with 8 bonus tags → 26.
   - **Changed 2026-11-26.** It used to be the lowest level that actually drew, which overstated thin hunts that skip levels (EB3165 resident: split 23, nobody at 24–28, old 29 → now 24). Changed in 131 of 3,758 hunt × residency rows (Utah and Colorado), always down; the projected column changed in 16. JS `analyze()`/`drawModel()` and Python `_bonus_round()`/`_actual_guar()` all use it. The refit backtest improved: LE elk exact 206 → 214 of 510, average miss 1.05 → 0.99.
+  - **Everyone drew = 0 (the owner's rule, 2026-12-06, all states):** when every applicant drew (`a.drew >= a.apps`, by points or at random), guaranteed is 0, not the lowest level that happened to apply (Wyoming deer 8-3: 9 licenses, 1 applicant at 1 point, showed "1"). The projection's "all would draw" is 0 too (`m.all`). Mirrored in `build_utah._actual_guar` / `_bonus_round` (Colorado uses them) and `build_wyoming.actual_guar` / `bonus_guar`. Utah's drop-in refit then flipped LE deer nonresidents to plain (2.06 vs 2.06); Colorado's choices didn't change.
   - Preference hunts (general deer) use the highest level where fewer than 90% drew as the split.
   - The owner's sheet sometimes used the stricter "everyone at that level drew". Example: Manti archery 2025, sheet 10 vs page 9, because 34 of 35 drew at 9. The page's rule was kept.
 - **Next-year projection (2027):**
@@ -406,7 +407,7 @@ The owner's decisions (2026-12-05):
   - Elk: 16%.
   - Deer and antelope: 20%.
   - Sheep, moose, goat and bison: 10% (HB0043, from 2023; 2022 used the old split).
-  - For elk, deer and antelope, landowner licenses come out first, then the rest splits 40% special / 60% regular, and each pool splits 75/25.
+  - For elk, deer and antelope, landowner licenses come out first, then up to 40% goes to the special draw and the rest to the regular draw, and each pool splits 75/25. When the special draw has fewer applicants than its share, the unused licenses move to the regular draw (488 of 1,794 hunt-years, second review); special never gets more than 40%.
 - **Once-in-a-lifetime:** sheep types 1/2, moose type 1, goat types 1/2 and bison type 1. Moose and bison type 4 have a 5-year wait.
 
 **Data** (https://wgfd.wyo.gov/licenses-applications/draw-results-odds): one PDF per species, draw and residency, 2021–2026, at `https://wgfd.wyo.gov/media/<id>/download`. The IDs are arbitrary; scrape them from the page.
@@ -428,8 +429,8 @@ The owner's decisions (2026-12-05):
 **Parsing:**
 - **Draws per level** come from the remaining-quota column (this row's remaining minus the next row's), **except at the split row, where the "Issued" column is used when it's higher** (fixed 2026-12-06; the first build ignored Issued as "wrong"). When the draw picks a party with the last licenses, every member gets one, even past the quota, and the extra isn't taken from the next step (WGFD, "Understanding the Draw"). Example: 2026 NR antelope 47-1 at 9 points has 29 left and 31 issued to all 31 applicants, so 9 is guaranteed, not 10. WGFD's odds column is just remaining ÷ applicants, so it doesn't show this. 829 hunt-pools over 5 years have such a row (never more than one per hunt, never more than 5 over). Moose and sheep have none, since they allow no parties.
 - **Cross-checks:**
-  - The points quota is 75% of the hunt's total, rounded up, on every hunt and every year. That includes moose and sheep in 2022, so HB0043's 90/10 isn't this split.
-  - The random report's 1st-choice applicants equal the points-draw losers on most hunts. The rest differ by 1–3.
+  - The points quota is 75% of the hunt's total, rounded up, on 4,061 of 4,065 points pools. That includes moose and sheep in 2022, so HB0043's 90/10 isn't this split. The 4 exceptions are deer Region J special 2022–25 (263+12, then 218+0, 217+0, 217+0): undersubscribed, so WGFD put the whole quota in the points draw. The page reproduces them.
+  - The random report's 1st-choice applicants equal the points-draw losers on 4,062 of 4,064 pools; the other 2 differ by 1.
 - **Codes:** species letter + area-type, e.g. `E-007-1`, `S-005-1`. General regions: `E-W`, `D-A` (deer A–Y); elk was a statewide `GEN` in 2022–23. WGFD's numbers repeat across species, and the page keys stars by code; without the letter, starring sheep 005-1 starred elk, antelope and moose 005-1 too.
 - **Filter:** descriptions starting ANTLERLESS (and WGFD's typo ANTERLESS), SPIKE OR ANTLERLESS, COW, DOE or EWE are dropped. Residents' general licenses (over the counter) are skipped.
 - **Small-bull elk dropped (owner's decision, 2026-12-06):** elk licenses whose main limitation is "four (4) points or less" or "five (5) points or less" (`SMALL_BULL`, checked on the 2026 limitation) aren't on the page: E-022-2, E-100-2, E-111-2, E-122-2 and E-124-2. Any-elk licenses with one small-bull window (E-022-1, E-111-1) stay, and so does E-007-2 (any elk in 2026, five points or less in 2023 and 2025). Elk went to 94 hunts.
@@ -440,6 +441,7 @@ The owner's decisions (2026-12-05):
   - Each level down grows by the ratio of the two lowest listed levels, at most 3× and at least flat.
   - Party rows count with the level above (ceil). With floor, elk Region W special's lowest bucket was a party row alone (49 people against 228 at 4).
   - The backtest beat flat, 2–3-level averages, floor and whole-points-only.
+  - **Thin case (second review, 2026-12-06):** when that rule leaves more than half the lump at 0 points, the lump is spread flat at the size of the biggest listed level instead. See "Second review" below.
 - **Random winners** aren't reported by level, so they're spread by points-draw losers (`_spread`). The legend says "Random (spread estimate)".
 - **No-points pools** (residents' elk, deer and antelope; goat and bison) are one row `[0, apps, min(quota, apps), 0]` with quota `[q, 0, q]`.
 - `sp.rand` is `"wy"` (points species) or `"flat"` (goat, bison). `sp.pools` lists the pools; `sp.noPts` lists the no-points pools. `st.pools` is `[["R","Resident"],["N","Nonres regular"],["S","Nonres special"]]`.
@@ -451,22 +453,22 @@ The owner's decisions (2026-12-05):
 - **Fixed number of jumpers per hunt, tested and rejected (2026-12-06, scratchpad `flat_jumpers.py`):** the owner asked whether a set number per hunt would do better than a number per license. Tested 1, 2, 3, 4, 6, 8, 10 and 15 people per hunt (spread over +1 to +4 like the species average), the species' own average per hunt, and each hunt's own average (pulled toward the species).
   - **Result:** the averages did worse everywhere (elk N 2.01 vs 1.45). A small fixed number matched the per-license methods at best. It did nothing for the special pools: elk S best 1.95 vs "same as last year" 1.45, and antelope S 2.47 vs 1.96.
   - **Close calls:** moose R (2 people: 0.70 vs 0.71) and moose N (1 person: 0.67 vs 0.78) come out slightly ahead, on 79 and 36 samples. Picking the best of 13 options on samples that small is luck, so nothing was changed.
-- 2026 average misses, E (used) against the best of the other two:
+- 2026 average misses after the second review (thin-lump rule, everyone drew = 0), E (used) against the best of the other two:
 
   | Species | Pool | E | Best other |
   |---|---|---|---|
-  | Elk | N | 1.53 | species 1.45 |
-  | Elk | S | 1.83 | species 1.81 |
-  | Deer | N | 1.21 | species 1.34 |
-  | Deer | S | 2.15 | species 2.17 |
-  | Antelope | N | 0.98 | species 0.94 |
-  | Antelope | S | 2.48 | species 2.48 |
-  | Moose | R | 0.71 | species 0.73 |
+  | Elk | N | 1.44 | species 1.35 |
+  | Elk | S | 1.77 | species 1.71 |
+  | Deer | N | 1.35 | species 1.42 |
+  | Deer | S | 2.40 | species 2.41 |
+  | Antelope | N | 0.93 | species 0.89 |
+  | Antelope | S | 2.58 | species 2.58 |
+  | Moose | R | 0.70 | species 0.71 |
   | Moose | N | 0.81 | species 0.78 |
-  | Sheep | R | 0.98 | plain 0.90 |
-  | Sheep | N | 1.09 | plain 0.48 |
+  | Sheep | R | 0.92 | plain 0.84 |
+  | Sheep | N | 0.56 | plain 0.39 |
 
-- **Rules of thumb:** "same as last year" and "+1 a year" are scored for comparison and shown in the notes. They do better on the special pools (elk S same 1.45, antelope S same 1.96), antelope N (+1 0.86) and sheep N (+1 0.13), because small hunts swing by 6 to 10 points when a few high-point applicants move (elk 054-1: 17, then 11, then 20). The owner decided on 2026-12-06 to keep the draw everywhere.
+- **Rules of thumb:** "same as last year" and "+1 a year" are scored for comparison and shown in the notes. They do better on the special pools (elk S same 1.49, antelope S same 2.17), antelope N (+1 0.86) and sheep N (+1 0.13), because small hunts swing by 6 to 10 points when a few high-point applicants move (elk 054-1: 17, then 11, then 20). The owner decided on 2026-12-06 to keep the draw everywhere.
 
 **Template changes (Utah and Colorado identical to HEAD on all 1,146 and 3,066 rows):**
 - **Residency:** `curRes()` replaces `ui.res` in the data paths; it falls back to a pool the species has (S → N). `resWho()` and `resAdj()` give the wording. `renderSeg()` builds the buttons from `st.pools` and disables pools the species lacks.
@@ -517,9 +519,26 @@ Three independent reviewers checked the page against WGFD's PDFs (all ~4,830 hun
 - **Page:** the lumped row's estimate is a range; "more tags than applicants"; "would have drawn" in the odds column for no-1st-choice hunts; the points box shows the saved points on the Resident pool (it snapped to 0); Starred tab "nonresidents only" and plain random labels; no point creep / vs projected on no-points pools; the phone summary names the pool; season regulations linked in the sources; one word for jumpers (Utah keeps "drop-ins"); notes rewritten for points per person, nonresident shares, "X of X" splits, new applicants, the "est." column and every badge.
 - **Checks after:** JS vs Python 679/679, odds in [0, 1] and never falling with points, all three pages error-free and within 1,400 px in every species, pool and trends view (`pagecheck2.py` now takes page names; the Wyoming page must be named), Utah and Colorado data unchanged (only template lines differ).
 
+### Second review and fixes (2026-12-06)
+
+Three independent reviewers again (data against the PDFs, math, page). The data reviewer's own column-position parser matched all 4,794 hunt-pool-years and 15,161 rows; the math reviewer's independent code matched 2026 guaranteed and split on every pool and JS vs Python on all 659 projections. Fixes:
+- **Thin lumped rows** (`hidden_levels`): elk 19-2 nonresident's lowest listed level held 1 person, so the lump ("10 and under", 64) was spread 1 per level and 54 at 0, and 2027 projected 4 against 11–12 every year. Now, when the usual rule leaves more than half the lump at 0, the lump is spread flat at the biggest listed level's size. 19-2 projects 12.
+  - Backtest (E, with the everyone-drew rule): better than before in every pool. Elk N 1.53 → 1.44, elk S 1.78 → 1.77, deer N 1.36 → 1.35, deer S 2.54 → 2.40, antelope N 0.98 → 0.93, antelope S 2.66 → 2.58, moose R 0.71 → 0.70, moose N 0.81, sheep R 0.98 → 0.92, sheep N 1.09 → 0.56.
+  - **Tried and dropped** (scratchpad of that session): last year's misses one point up as the spread, which the owner first approved, was worse everywhere (elk S 1.85 → 2.41); filling the lump with last year's shape, worse; last year's printed levels only in the thin case, worse and didn't fix 19-2; last year's rows including its own lump estimate scored well but snowballed (sheep 17-2 resident: 74 people put at 2 points); the mean listed level instead of the biggest, worse than the biggest.
+  - **Jumpers inside the lump:** `extras()` counts projected people at levels hidden in this year's lump as having left. Leaving those levels out on both sides was no better (sheep R 1.08 → 1.11, deer N 1.34 → 1.36), so it stays.
+- **Everyone drew = 0** in all three states (see Odds logic). 50 Wyoming 2027 projections changed with the lump fix; the remaining 3+-point drops are tiny special pools where almost everyone drew (e.g. antelope 52-1 special).
+- **Licenses valid in several areas** (30, from the chapter's "25, 27" rows; season records now carry the area list as a 6th item): `h.units` lists them ("Valid in areas 25, 27" on the page, and search finds them by any area), and harvest sums hunters and harvest over the areas' rows, as WGFD reports a cross-area license under each area (elk 25-1 62.4% → 53.5%, deer 119-3 53.3% → 38.4%). A hunter who hunted in two areas counts in each; the detail says so. Licenses sold is blank for these (WGFD's count covers all areas).
+- **Where valid by season:** where a license's seasons have different wording, the badge lists each with its dates (elk 23-1: only Nov–Dec is also valid in Area 128; 61-1; 78-2).
+- **2026 split count** for Wyoming is by points (`splitN`: r[3]), like the projected split; it included the random draw's spread estimate (deer Region A: 456 → 32 of 1,514). Utah and Colorado unchanged.
+- **Starred tab, special pool:** the row's own species decides the pool (`curRes()`/`resAdj()` read under `spOverride`). Moose, sheep, goat and bison show their regular-draw numbers, as the main table does; they said "no special-draw tags" next to regular numbers. Phone split shows "<4", not "3.5".
+- **Wording:** special draw "up to 40%", unused licenses move to regular; the rule-of-thumb reason names which rule won ("+1 a year": steady creep; "same as last year": small hunts swing); the Resident all-species table says why elk, deer and antelope are missing; the 0-point assumption mentions the lumped-row case; the no-points summary no longer repeats itself; "Bighorn Sheep" (S-007-1 is any bighorn).
+- **Left as is:** "tag" in the UI (the owner is fine with it); antelope 107-0 sits under Muzzleloader, but its name says "handguns and muzzle-loading firearms only"; "48% of 1" for one-license projections; resident E-059-9's chart of 0s.
+
 **Link preview (2026-12-06):** `img/drawodds-og-wyoming.jpg`, from `og-card.html?wyoming`: the nonresident regular-draw elk table for Area 16 type 1 (everyone at 19–20 points drew, 3 of 10 at 18, then the random draw), chosen because its cut-off sits in the top rows.
 
 ## Backlog / ideas (owner agreed to "later")
+
+- **Owner to look up by hand (2026-12-06): Wyoming deer 130-1 and 141-1.** WGFD's 2025–26 draw reports call them "ANTLERED MULE DEER F…" (2022–23: "…MULE DEER O…"), while the 2026 season chapter (p14) says "Antlered mule deer or any white-tailed deer", which the page follows. If the license is really "four (4) points or more", it changed in kind and should get a "Changed" note.
 
 - Possibly calibrate pronghorn and general deer differently, since drop-ins didn't help there.
 - A flat-number-per-hunt drop-in variant was never backtested. The owner asked; it was offered, not done.
