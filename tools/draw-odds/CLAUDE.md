@@ -432,6 +432,7 @@ The owner's decisions (2026-12-05):
   - The random report's 1st-choice applicants equal the points-draw losers on most hunts. The rest differ by 1–3.
 - **Codes:** species letter + area-type, e.g. `E-007-1`, `S-005-1`. General regions: `E-W`, `D-A` (deer A–Y); elk was a statewide `GEN` in 2022–23. WGFD's numbers repeat across species, and the page keys stars by code; without the letter, starring sheep 005-1 starred elk, antelope and moose 005-1 too.
 - **Filter:** descriptions starting ANTLERLESS (and WGFD's typo ANTERLESS), SPIKE OR ANTLERLESS, COW, DOE or EWE are dropped. Residents' general licenses (over the counter) are skipped.
+- **Small-bull elk dropped (owner's decision, 2026-12-06):** elk licenses whose main limitation is "four (4) points or less" or "five (5) points or less" (`SMALL_BULL`, checked on the 2026 limitation) aren't on the page: E-022-2, E-100-2, E-111-2, E-122-2 and E-124-2. Any-elk licenses with one small-bull window (E-022-1, E-111-1) stay, and so does E-007-2 (any elk in 2026, five points or less in 2023 and 2025). Elk went to 94 hunts.
 
 **Page data (rows `[pts, apps, drew, drew by points, (hidden levels)]`):**
 - **Party rows:** "< N" is stored at N − 0.5 and shown as "<N", with a tooltip.

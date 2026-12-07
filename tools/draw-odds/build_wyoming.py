@@ -285,6 +285,9 @@ POOL_NAMES = [["R", "Resident"], ["N", "Nonres regular"], ["S", "Nonres special"
 # and "spike or antlerless" are left out. (Types 6-8, the reduced-price licenses, are all
 # cow/calf or doe/fawn and come from other reports, which aren't read.)
 EXCLUDE = re.compile(r"^(LIMITED QUOTA,? ?)?(ANTLERLESS|ANTERLESS|SPIKE OR ANTLERLES|COW|DOE|EWE)")
+# Elk licenses limited to small bulls ("four (4) points or less", "five (5) points or less"),
+# matched on the license's main limitation. Any-elk licenses with one small-bull window stay.
+SMALL_BULL = re.compile(r"(?i)^antlered elk\b.*\((4|5)\) points? or less")
 LETTER = {"elk": "E", "deer": "D", "antelope": "A", "moose": "M", "sheep": "S", "goat": "G", "bison": "B"}
 OIAL = {"sheep", "goat", "bison"}            # once in a lifetime (moose: type 1, see hunt_notes)
 
@@ -1017,6 +1020,8 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
                 continue
             unit, typ = area_label(code)
             desc = nice_desc(season_desc(key, code, descs[code], SE))
+            if key == "elk" and SMALL_BULL.search(desc):
+                continue           # the owner doesn't track small-bull licenses (4 or 5 points or less)
             # Codes carry a species letter (E-007-1): WGFD's area-type numbers repeat across
             # species, and the page keys stars and open hunts by state and code.
             h = {"code": f"{LETTER[key]}-{code}", "unit": unit, "units": "", "weapon": f"{typ} · {desc}" if typ != "General" else "Nonresident license for the whole region",
