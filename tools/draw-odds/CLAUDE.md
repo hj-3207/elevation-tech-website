@@ -105,7 +105,7 @@ Data rows are `[points, applicants, drew (all rounds), drew in bonus round]`. Qu
   - **How they're measured:** from the 5-year history, as extra applicants at +1, +2, +3 and +4+ points above the projected split, **per bonus tag**.
   - **Example:** LE elk is about 0.66 per bonus tag, so Manti archery's 73 bonus tags get ~48.
   - **Which method won:** fitted and **backtested leave-one-year-out**. Per bonus tag beat per-applicant, a flat +1 bump, and no adjustment. LE elk exact hits: 206 of 510 per bonus tag, 158 plain, 152 for the bump.
-  - **Where it's used:** only where it lowers mean absolute error. In 2026 that was LE elk, LE deer, desert sheep, bison and goat. Pronghorn, general deer, moose and Rocky sheep stay plain. The build prints the rates and backtest.
+  - **Where it's used:** only where it lowers mean absolute error, compared unrounded. After the everyone-drew rule, LE deer nonresidents scored 2.06 vs 2.06 rounded; a rounded tie turned drop-ins off and dropped 28 projections by a point. The user wanted jumpers kept, so the unrounded comparison is used and leaves them on (2026-12-07). In 2026 that was LE elk, LE deer, desert sheep, bison and goat. Pronghorn, general deer, moose and Rocky sheep stay plain. The build prints the rates and backtest.
   - **Matching code:** JS `withDropins` and Python `_with_dropins` must stay identical; they were cross-checked with 0 mismatches over 140 elk hunts.
 - **"2026 vs projected" column:** the owner's old spreadsheet check, where blue meant people jumped in and yellow meant people left.
   - **How it's computed:** project 2026 from 2025 the same way as 2027 (with drop-ins), using 2026's actual bonus/random split, then take actual − projected.

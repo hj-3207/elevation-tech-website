@@ -705,7 +705,7 @@ def fit_dropins(species, draw_year):
             stat = lambda v: {"avg": round(sum(v) / len(v), 2), "mae": round(sum(abs(x) for x in v) / len(v), 2),
                               "within1": sum(abs(x) <= 1 for x in v), "exact": sum(x == 0 for x in v), "n": len(v)}
             sp_, sa = stat(plain), stat(adj)
-            use = sa["mae"] < sp_["mae"]
+            use = sum(map(abs, adj)) < sum(map(abs, plain))
             d_all = fit([s for ss in by_year.values() for s in ss])
             sp["dropin"][res] = {"d": [round(x, 4) for x in d_all], "use": use, "plain": sp_, "adjusted": sa,
                                  "years": f"{min(by_year)}–{max(by_year)}"}
