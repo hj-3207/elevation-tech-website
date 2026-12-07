@@ -447,32 +447,26 @@ The owner's decisions (2026-12-05):
 **Projection** (`choose_projection`; JS `nextPool` mirrors `next_pool`):
 - The draw itself, as the owner asked for Colorado: winners out, the rest +1 point, the lump spread by its estimate.
 - New 0-point applicants: as many as drew (the pool keeps its size) when the 0 row is hidden in the lump. Otherwise the listed 0-point count. Using the spread's leftover 0 level shrank big pools: elk Region W special went from 1,690 applicants to about 630, for 1,074 licenses ("all would draw").
-- Jumpers: plain, species or E, chosen per species and pool by a strict forecast backtest, as in Colorado.
+- **Jumpers: always E**, each hunt's own history (`PROJ_K` = 10), for every species and pool. This is the owner's decision (2026-12-06): one method everywhere instead of picking per pool. Plain and species are still scored, printed and shown in the notes table for comparison.
 - **Fixed number of jumpers per hunt, tested and rejected (2026-12-06, scratchpad `flat_jumpers.py`):** the owner asked whether a set number per hunt would do better than a number per license. Tested 1, 2, 3, 4, 6, 8, 10 and 15 people per hunt (spread over +1 to +4 like the species average), the species' own average per hunt, and each hunt's own average (pulled toward the species).
   - **Result:** the averages did worse everywhere (elk N 2.01 vs 1.45). A small fixed number matched the per-license methods at best. It did nothing for the special pools: elk S best 1.95 vs "same as last year" 1.45, and antelope S 2.47 vs 1.96.
   - **Close calls:** moose R (2 people: 0.70 vs 0.71) and moose N (1 person: 0.67 vs 0.78) come out slightly ahead, on 79 and 36 samples. Picking the best of 13 options on samples that small is luck, so nothing was changed.
-- 2026 picks:
+- 2026 average misses, E (used) against the best of the other two:
 
-  | Species | Pool | Method | Average miss |
+  | Species | Pool | E | Best other |
   |---|---|---|---|
-  | Elk | N | species | 1.45 |
-  | Elk | S | species | 1.81 |
-  | Deer | N | E | 1.23 |
-  | Deer | S | E | 2.12 |
-  | Antelope | N | species | 0.93 |
-  | Antelope | S | E | 2.47 |
-  | Moose | R | E | 0.71 |
-  | Moose | N | species | 0.78 |
-  | Sheep | R | plain | 0.90 |
-  | Sheep | N | plain | 0.48 |
+  | Elk | N | 1.53 | species 1.45 |
+  | Elk | S | 1.83 | species 1.81 |
+  | Deer | N | 1.21 | species 1.34 |
+  | Deer | S | 2.15 | species 2.17 |
+  | Antelope | N | 0.98 | species 0.94 |
+  | Antelope | S | 2.48 | species 2.48 |
+  | Moose | R | 0.71 | species 0.73 |
+  | Moose | N | 0.81 | species 0.78 |
+  | Sheep | R | 0.98 | plain 0.90 |
+  | Sheep | N | 1.09 | plain 0.48 |
 
-- **Honest finding:** two rules of thumb were scored for comparison ("same as last year", "+1 a year"), and they're shown in the notes. They do as well or better on the special pools and antelope:
-  - elk S: same 1.54;
-  - antelope S: same 1.98;
-  - antelope N: +1 0.82;
-  - sheep N: +1 0.13.
-  - Small hunts swing by 6–10 points when a few high-point applicants move (elk 054-1: 17 → 11 → 20).
-  - The draw wins on moose R and the large NR elk and deer hunts. Raised with the owner on 2026-12-05 (keep the draw everywhere, or show a rule of thumb where it did better); no answer yet.
+- **Rules of thumb:** "same as last year" and "+1 a year" are scored for comparison and shown in the notes. They do better on the special pools (elk S same 1.45, antelope S same 1.96), antelope N (+1 0.86) and sheep N (+1 0.13), because small hunts swing by 6 to 10 points when a few high-point applicants move (elk 054-1: 17, then 11, then 20). The owner decided on 2026-12-06 to keep the draw everywhere.
 
 **Template changes (Utah and Colorado identical to HEAD on all 1,146 and 3,066 rows):**
 - **Residency:** `curRes()` replaces `ui.res` in the data paths; it falls back to a pool the species has (S → N). `resWho()` and `resAdj()` give the wording. `renderSeg()` builds the buttons from `st.pools` and disables pools the species lacks.

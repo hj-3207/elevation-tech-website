@@ -545,7 +545,9 @@ def choose_projection(sp, draw_year):
         mae = {k: round(sum(abs(x) for x in v) / len(v), 3) for k, v in err.items()}
         bias = {k: round(sum(v) / len(v), 2) for k, v in err.items()}
         exact = {k: round(sum(1 for x in v if x == 0) / len(v), 3) for k, v in err.items()}
-        method = min(["plain", "species", "E"], key=lambda k: mae[k])
+        # The owner's decision (2026-12-06): always each hunt's own jumper history, one method
+        # everywhere, instead of picking per pool. The other scores are still printed and shown.
+        method = "E"
         dsp, byh = rates(samples)
         sp["proj"][res] = {"method": method, "d": [round(x, 4) for x in dsp] if method != "plain" else None,
                            "mae": mae, "bias": bias, "exact": exact, "n": len(err["plain"]),
