@@ -448,6 +448,9 @@ The owner's decisions (2026-12-05):
 - The draw itself, as the owner asked for Colorado: winners out, the rest +1 point, the lump spread by its estimate.
 - New 0-point applicants: as many as drew (the pool keeps its size) when the 0 row is hidden in the lump. Otherwise the listed 0-point count. Using the spread's leftover 0 level shrank big pools: elk Region W special went from 1,690 applicants to about 630, for 1,074 licenses ("all would draw").
 - Jumpers: plain, species or E, chosen per species and pool by a strict forecast backtest, as in Colorado.
+- **Fixed number of jumpers per hunt, tested and rejected (2026-12-06, scratchpad `flat_jumpers.py`):** the owner asked whether a set number per hunt would do better than a number per license. Tested 1, 2, 3, 4, 6, 8, 10 and 15 people per hunt (spread over +1 to +4 like the species average), the species' own average per hunt, and each hunt's own average (pulled toward the species).
+  - **Result:** the averages did worse everywhere (elk N 2.01 vs 1.45). A small fixed number matched the per-license methods at best. It did nothing for the special pools: elk S best 1.95 vs "same as last year" 1.45, and antelope S 2.47 vs 1.96.
+  - **Close calls:** moose R (2 people: 0.70 vs 0.71) and moose N (1 person: 0.67 vs 0.78) come out slightly ahead, on 79 and 36 samples. Picking the best of 13 options on samples that small is luck, so nothing was changed.
 - 2026 picks:
 
   | Species | Pool | Method | Average miss |
