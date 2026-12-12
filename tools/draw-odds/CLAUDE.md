@@ -534,6 +534,42 @@ Three independent reviewers again (data against the PDFs, math, page). The data 
 - **Wording:** special draw "up to 40%", unused licenses move to regular; the rule-of-thumb reason names which rule won ("+1 a year": steady creep; "same as last year": small hunts swing); the Resident all-species table says why elk, deer and antelope are missing; the 0-point assumption mentions the lumped-row case; the no-points summary no longer repeats itself; "Bighorn Sheep" (S-007-1 is any bighorn).
 - **Left as is:** "tag" in the UI (the owner is fine with it); antelope 107-0 sits under Muzzleloader, but its name says "handguns and muzzle-loading firearms only"; "48% of 1" for one-license projections; resident E-059-9's chart of 0s.
 
+### Results only, no projection (2026-12-12, the owner's decision)
+
+**Why.** WGFD's reports lump every level below about the split into one row, and only statewide point-holder counts exist beyond that (see below), so a projection has to guess the hidden levels. Strict forecast over 2024–2026 (each year from the year before, 1,526 hunt-pool-years), average miss in guaranteed points:
+
+| Pool | Draw re-run (E) | Last year's guaranteed | Last year + 1 |
+|---|---|---|---|
+| Elk N / S | 1.44 / 1.77 | 1.47 / 1.49 | 1.40 / 1.57 |
+| Deer N / S | 1.35 / 2.40 | 1.38 / 2.26 | 1.40 / 2.25 |
+| Antelope N / S | 0.93 / 2.58 | 1.16 / 2.17 | 0.86 / 2.25 |
+| Moose R / N | 0.70 / 0.81 | 0.79 / 1.06 | 0.87 / 0.67 |
+| Sheep R / N | 0.92 / 0.56 | 1.08 / 1.04 | 1.16 / 0.13 |
+| Weighted, all | 1.53 | 1.49 | 1.42 |
+
+The owner: "For now let's just report last years guaranteed and that's all. And then show for each hunt how many people were at each draw level, the only info we really ever get."
+
+**What changed:**
+- `wy-2026.json` carries `"noProj": true` (build_wyoming `assemble`). `choose_projection` still runs, so the page can quote the comparison above from `sp.proj`.
+- Template, when `st.noProj`:
+  - `analyze` sets no `a.model`.
+  - `columns()` drops `PROJ_KEYS` (vs projected, 2027 projected guaranteed and split, the odds column), and their filters and sort are cleared.
+  - The "Pts to draw" slider is hidden. "Within 1 pt" falls back to the 2026 guaranteed.
+  - The hunt detail has no "2027 est." column, hunters' odds, random-draw line or projection line. It gains **"Every draw by point level"** (`levelHistHtml`): point levels × draw years, "drew by points / applied". The split is orange, the lumped row says "and under", and levels inside a year's lump are shaded.
+  - The Starred tab shows 2026 guaranteed, split and applicants instead of projections and odds.
+  - Notes: the projection, odds and entries items are removed. "About the projections" becomes "Why there's no 2027 projection", with the Wyoming-wide and per-species backtest; no-points pools get a short "About these numbers".
+  - The subtitle, summary and trend-button wording are updated.
+- `build_page` rewrites the meta and og descriptions for `noProj` states. The states.json notice and `og-card.html?wyoming` text are updated, and `img/drawodds-og-wyoming.jpg` was re-rendered.
+- **Checks:**
+  - Utah and Colorado render identically to HEAD: every species and residency, the first two hunts opened, notes and summary, with a hunter at 12 points everywhere (`samecheck.py` in that session's scratchpad).
+  - Wyoming has no JS errors, and the table fits 1,400 px (1280/1280).
+  - At 500 px the new table fits.
+
+**WGFD's statewide point-holder counts** (found 2026-12-07): "Preference Point Totals" on https://wgfd.wyo.gov/hunting-trapping/preference-points.
+- `media/29462` covers elk, deer and antelope, nonresidents; `media/2649` covers moose and sheep, residents and nonresidents.
+- WGFD overwrites them each year. 2024 and 2025 came from the Internet Archive, 2026 from WGFD; 2022–2023 weren't found (the archive was partly offline).
+- They're statewide, not per hunt, so they can't fill a hunt's lumped row directly. As a lump shape (each hunt's biggest listed level, then the statewide level-to-level growth going down), they cut the draw re-run's miss from 1.52 to 1.47 on 2025–2026. That's still no better than last year +1, so they weren't used.
+
 **Link preview (2026-12-06):** `img/drawodds-og-wyoming.jpg`, from `og-card.html?wyoming`: the nonresident regular-draw elk table for Area 16 type 1 (everyone at 19–20 points drew, 3 of 10 at 18, then the random draw), chosen because its cut-off sits in the top rows.
 
 ## Backlog / ideas (owner agreed to "later")

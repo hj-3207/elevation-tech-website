@@ -1160,6 +1160,11 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
     state = {
         "state": "WY", "name": "Wyoming", "drawYear": year, "nextYear": year + 1, "nextTags": False,
         "harvestYear": year - 1, "pools": POOL_NAMES,
+        # Results only, no next-year projection (the owner's call, 2026-12-12): re-running the
+        # draw from WGFD's lumped reports was no closer than last year's guaranteed points
+        # (2024-2026, weighted over every pool: draw 1.53, last year 1.49, last year + 1 1.42).
+        # choose_projection still runs so the page can quote that comparison.
+        "noProj": True,
         "sources": {"odds": ODDS_PAGE, "harvest": "", "tags": ""},
         "species": species,
     }

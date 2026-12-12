@@ -844,6 +844,11 @@ def build_page():
                 .replace("__PAGE__", s["page"]).replace("__STATENAME__", s["name"])
                 .replace("__OGIMAGE__", f"drawodds-og-{s['page'][len('draw-odds-'):-len('.html')]}.jpg")
                 .replace("<!DOCTYPE html>\n", "<!DOCTYPE html>\n" + NOTICE, 1))
+        if st.get("noProj"):     # results only (Wyoming): the link preview mustn't promise odds or projections
+            page = (page.replace("the split group, random-draw odds, and harvest success.", "the split group, every draw by point level, and harvest success.")
+                    .replace("Guaranteed points, split groups, your random-draw odds and next year's projections for every",
+                             "Guaranteed points, split groups and five years of draws by point level for every")
+                    .replace("a hunt's draw results by point level, with next year's estimates", "a hunt's draw results by point level"))
         out = ROOT / s["page"]
         out.write_text(page, encoding="utf-8")
         print(f"  wrote {out.name} ({out.stat().st_size // 1024} KB)")
