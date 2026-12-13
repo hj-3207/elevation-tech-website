@@ -92,7 +92,7 @@ Data rows are `[points, applicants, drew (all rounds), drew in bonus round]`. Qu
   - This is the owner's rule: 10 people at 25 points with 8 bonus tags → 26.
   - **Changed 2026-11-26.** It used to be the lowest level that actually drew, which overstated thin hunts that skip levels (EB3165 resident: split 23, nobody at 24–28, old 29 → now 24). Changed in 131 of 3,758 hunt × residency rows (Utah and Colorado), always down; the projected column changed in 16. JS `analyze()`/`drawModel()` and Python `_bonus_round()`/`_actual_guar()` all use it. The refit backtest improved: LE elk exact 206 → 214 of 510, average miss 1.05 → 0.99.
   - **Everyone drew = 0 (the owner's rule, 2026-12-06, all states):** when every applicant drew (`a.drew >= a.apps`, by points or at random), guaranteed is 0, not the lowest level that happened to apply (Wyoming deer 8-3: 9 licenses, 1 applicant at 1 point, showed "1"). The projection's "all would draw" is 0 too (`m.all`). Mirrored in `build_utah._actual_guar` / `_bonus_round` (Colorado uses them) and `build_wyoming.actual_guar` / `bonus_guar`. Utah's drop-in refit then flipped LE deer nonresidents to plain (2.06 vs 2.06); Colorado's choices didn't change.
-  - Preference hunts (general deer) use the highest level where fewer than 90% drew as the split.
+  - Preference hunts (general deer): walking up from the lowest level, the first level where 90% or more drew is guaranteed and the level below it is the split (`analyze`; literally "the highest level under 90%" would differ on 145 pools with odd high levels, e.g. DB1612).
   - The owner's sheet sometimes used the stricter "everyone at that level drew". Example: Manti archery 2025, sheet 10 vs page 9, because 34 of 35 drew at 9. The page's rule was kept.
 - **Next-year projection (2027):**
   1. Everyone who missed comes back with +1 point.
@@ -607,6 +607,22 @@ Three independent reviewers again (data vs PDFs, an independent recompute of the
 - **Upkeep:** update it if a state changes its rules (e.g. Colorado's 2028 split draw).
 
 **Link preview (2026-12-06):** `img/drawodds-og-wyoming.jpg`, from `og-card.html?wyoming`: the nonresident regular-draw elk table for Area 16 type 1 (everyone at 19–20 points drew, 3 of 10 at 18, then the random draw), chosen because its cut-off sits in the top rows.
+
+### Fourth review and fixes (2026-12-13)
+
+Four independent reviewers (data vs PDFs with a fresh parser, an independent recompute, the page in headless Edge, and the page's wording vs WGFD's Ch. 44, booklet and statute Title 23). Core numbers matched again: 4,700/4,702 hunt-pool-years and 15,151 rows against the PDFs (the 2 were the reviewer's parser), 998/998 pools on guaranteed, split and random chance, 4,200/4,200 points-vs-past cases, 244/244 statewide totals. Fixes:
+- **Mojibake (live since f57b1b3):** 10 lines of `build_wyoming.py` were saved double-encoded ("Â·", "â€œ", "â€“"), so 494 strings on the page read "Type 1 Â· Any elk". Two were in the harvest parser (`_num`, `_harvest_small`) and would have broken a re-parse. Repaired; the data was identical apart from those characters. **Check for it after any edit:** `grep -c $'\xc3\x82\|\xc3\xa2\xe2\x82\xac'` on the .py files and `\\u00c2` in `wy-2026.json` should both be 0. The live check after the 12-13 push missed it because local and live were equally wrong.
+- **Import dropped Wyoming stars:** the import filter rejected codes with hyphens (all 364). Now `^[A-Z]{2}:[A-Z0-9][A-Z0-9-]{1,11}$`.
+- **Phone cards:** `k-past` (two columns wide) joins the key numbers, `k-rnd` sits in the smaller row with a top border.
+- **No-1st-choice hunts get trends** where `st.noProj` (quota to quota): 9 hidden tag changes (deer 23-3 special 122 -> 111) and 1 point creep. Utah/Colorado keep none (their history is permits drawn).
+- **Harvest "also valid in" areas:** a cross row "(23) 1" under area 128 now keeps its list (5th item in the harvest table) and is added to that license's harvest when area 128 has no type-1 license of its own in the harvest year (`hunt_harvest(..., licensed)`). E-023-1 64.3% -> 60.0% (150 hunters), E-054-9 35.3% -> 33.3%. Where both areas have the type, WGFD lumps both licenses' holders in one row, so nothing is claimed. The re-parse matched the old cache on every other row.
+- **"Changed" notes:** "LIMITED QUOTA:" (2022 bison) is stripped too, so B-002-1 has no false note; the note names only what those years feed (trends if within the two years before the draw, harvest if `HARVEST_YEAR` is among them): D-118-1, D-165-1 now "Those years' draws are for that license."
+- **Wording vs WGFD:** Type 9 needs no archery license; 2nd/3rd choices only for elk, deer, antelope (goat 2nd only; moose, sheep, bison one choice); landowner licenses only for elk, deer, antelope; "40% are offered in the special draw; any it can't fill go to the regular draw"; "Under Wyoming's statute and WGFD's rules" (16%/20% are Commission rule); `DRAW_HOW.WY` adds 1st-choice-only and drawing costs points, and "goat and bison for everyone"; sheep note adds ewe/lamb's 5-year wait (statute 23-1-703(b)); meta/og "every antlered and any-sex" (og image re-rendered).
+- **Points box (the owner's call):** "Enter the points you hold now" on results-only pages; the statewide line says WGFD's totals are a year behind them.
+- **Weapon buttons (the owner's call):** a species with one weapon type shows no weapon buttons (Wyoming deer, moose, sheep, goat, bison; also Utah moose and turkey, Colorado desert bighorn).
+- **Small:** "1 pt"/"1 point"/"1 license" (`ptsU`, `pointsU`; filter chips too, all states), minus signs in the detail tables (all states), "Mountain goat has no special draw", the ram note without "...", the no-projection backtest sentence, the resident "About these numbers" sentence, no statewide chart on the Starred tab.
+- **Left as is (the owner, 2026-12-13):** no "Changed" note for deer 37-1, 119-1, 119-2, 120-1, 125-1 ("Antlered deer" 2022–24 -> "antlered mule deer or any white-tailed").
+- **Checks after:** 34 views × 2 hunter states and 998 hunt details × 2, no JS errors, no overflow at 1,400 px, no garbling or bad plurals; phone cards checked by screenshot; Utah and Colorado data byte-identical, every species with trends on and off fits with no errors.
 
 ## Backlog / ideas (owner agreed to "later")
 
