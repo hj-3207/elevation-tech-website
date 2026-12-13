@@ -349,6 +349,20 @@ table.pts.lvlh td.lh-none{color:var(--muted)}
 table.pts.lvlh td.lh-all{color:#fff}
 table.pts.lvlh td.lh-some,.lh-key.lh-some{color:var(--orange-bright);font-weight:700}
 table.pts.lvlh .lh-u{display:block;font-size:0.6rem;color:var(--muted);font-weight:400}
+/* Wyoming: regular vs special, and where the hunter stands statewide */
+.dsec[data-sec="rs"]{margin-top:1.4rem}
+table.pts.rs td{white-space:nowrap}
+table.pts.rs th.cur{color:var(--orange-bright)}
+#stand:empty{display:none}
+.stand{display:flex;gap:1.2rem;align-items:flex-end;margin-top:0.9rem;padding-top:0.8rem;border-top:1px solid var(--border)}
+.stand svg{flex:0 0 300px;width:300px;height:auto}
+.stand svg rect{fill:rgba(255,255,255,0.22)}
+.stand svg rect.hi{fill:rgba(255,255,255,0.45)}
+.stand svg rect.me{fill:var(--orange)}
+.stand svg text{fill:var(--muted);font-size:9px;text-anchor:middle;font-family:'JetBrains Mono',monospace}
+.stand p{margin:0;font-size:0.8rem;line-height:1.5}
+.stand a{color:var(--orange-bright)}
+@media (max-width:680px){ .stand{flex-direction:column;align-items:stretch} .stand svg{flex:none;width:100%} }
 table.pts.trend tr.proj-row td{color:var(--orange-bright);border-top:1px dashed var(--border-orange)}
 .dm{display:inline-block;font-family:var(--mono);font-size:0.58rem;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;border-radius:3px;padding:0.05rem 0.35rem;border:1px solid transparent}
 .dm-in{color:#fff;background:var(--orange);border-color:var(--orange)}
@@ -701,6 +715,8 @@ dl.facts dd{margin:0;color:var(--text);line-height:1.6}
       <div class="ctl name-ctl"><label for="profName">Name</label><input id="profName" type="text" maxlength="30" autocomplete="off"></div>
       <div class="pts-grid" id="ptsGrid"></div>
     </div>
+    <!-- Wyoming: where the hunter's points stand among every point holder statewide. -->
+    <div id="stand"></div>
     <div class="hunter-actions">
       <span class="note" id="ptsNote">Enter the points you'll hold when you apply. Saved in this browser.</span>
       <span class="acts">
@@ -1300,11 +1316,119 @@ function columns(st){
     {key:"proj", label:`${N} projected guaranteed`, short:`${N} projected`, filter:"num", unit:"pts", proj:true},
     {key:"psplit", label:`${N} projected split`, short:`${N} proj. split`, filter:"num", unit:"pts", proj:true},
     {key:"mine", label:`${prof.name}'s ${N} odds`, short:`${prof.name}'s odds`, filter:"pct"},
+    {key:"rnd", label:`${D} random-draw chance`, short:`${D} random draw`, filter:"pct"},
+    {key:"past", label:`${prof.name}'s points vs past draws`, short:`${prof.name} vs past draws`, filter:"num", unit:"pts"},
   ].filter(c => (ui.showTrends || !TREND_KEYS.includes(c.key)) && (c.key !== "harv" || hasHarvest(curSpecies()))
-    && !(st.noProj && PROJ_KEYS.includes(c.key)));
+    && !(st.noProj && PROJ_KEYS.includes(c.key)) && (st.noProj || !PAST_KEYS.includes(c.key))
+    && !(c.key === "past" && noPtsPool()));
 }
 // Columns a state without projections (st.noProj) doesn't show.
 const PROJ_KEYS = ["demand", "proj", "psplit", "mine"];
+// Columns only a state without projections shows (Wyoming): last year's random-draw chance and
+// the hunter's points against every past draw.
+const PAST_KEYS = ["rnd", "past"];
+
+// ---------- Wyoming: last year's random draw, your points against past draws ----------
+// The random draw (25% of the licenses; all of them for residents' elk, deer and antelope, goat
+// and bison) gives every 1st-choice applicant left after the points draw one equal chance,
+// whatever their points. WGFD's random report lists exactly those applicants (the points-draw
+// losers; equal on 4,062 of 4,064 pools), so the chance is random licenses / those applicants.
+function lastRandom(a){
+  if (a.noTags || !a.randTags) return null;
+  const pool = noPtsPool() ? a.apps : a.apps - a.bonusDrew;
+  return {tags: a.randTags, pool, chance: pool > 0 ? Math.min(1, a.randTags / pool) : null};
+}
+function rndCell(a){
+  if (a.noTags) return noTagsCell();
+  if (a.noFirst) return `<span class="na">no 1st choice</span>`;
+  const r = lastRandom(a);
+  if (!r) return `<span class="na">no random tags</span>`;
+  if (r.chance == null) return `<span class="na">—</span><span class="small">everyone drew by points</span>`;
+  return `<span class="big">${pct(r.chance)}</span><span class="small">${fmt(r.tags)} for ${fmt(r.pool)}${r.chance >= 1 ? ", all drew" : ""}</span>`;
+}
+// p against each draw year's guaranteed level (hist plus this year): "drew" (p at or above it),
+// "split" (p was the split group, part drew), or short by n points. Years without a points draw
+// for this pool (no tags, random only, nobody applied) are left out.
+function pastDraws(st, h, res, a, p){
+  const sys = curSpecies().system, out = [];
+  const one = (y, x) => {
+    if (!x || x.noTags || x.guarPts == null) return;
+    const s = p >= x.guarPts ? "drew" : x.split && p === x.split[0] && splitN(x.split) > 0 ? "split" : "short";
+    out.push({y, guar: x.guarPts, s, by: x.guarPts - p, split: x.split});
+  };
+  for (const y of Object.keys(h.hist || {}).sort()){
+    const e = h.hist[y], q = e.q && e.q[res];
+    if (!(e[res] || []).length){ if (q && q[0]) out.push({y, guar: 0, s: "drew", by: -p}); continue; }
+    one(y, histAnalyze(e, res, sys));
+  }
+  one(String(st.drawYear), a);
+  return out;
+}
+function pastCell(st, h, a, p){
+  if (p == null) return `<span class="na">add points</span>`;
+  const ys = pastDraws(st, h, curRes(), a, p), cur = ys.find(x => x.y === String(st.drawYear));
+  if (!cur) return `<span class="na">${a.noTags ? "no tags" : a.randomOnly ? "random only" : "—"}</span>`;
+  const n = ys.filter(x => x.s === "drew").length;
+  const tip = ys.map(x => `${x.y}: ${x.guar} guaranteed, ${x.s === "drew" ? "would have drawn" : x.s === "split" ? "in the split group" : `${x.by} point${x.by === 1 ? "" : "s"} short`}`).join("\n");
+  const pill = cur.s === "drew" ? `<span class="pill p-good">would draw</span>` : cur.s === "split" ? `<span class="pill p-mid">split group</span>` : `<span class="pill p-bad">${cur.by} pt${cur.by === 1 ? "" : "s"} short</span>`;
+  return `<span title="${esc(tip)}">${pill}<span class="small">drew ${n} of ${ys.length} year${ys.length === 1 ? "" : "s"}</span></span>`;
+}
+const pastClass = (st, h, a, p) => { if (p == null || noPtsPool()) return ""; const c = pastDraws(st, h, curRes(), a, p).find(x => x.y === String(st.drawYear)); return !c ? "" : c.s === "drew" ? "p-good" : c.s === "split" ? "p-mid" : "p-bad"; };
+
+// Statewide preference points (WGFD's totals going into the draw year): where p stands.
+function standing(sp, res, p){
+  const t = sp && sp.ptTotals && sp.ptTotals.pools[res];
+  if (!t || p == null) return null;
+  const tot = t.reduce((s, x) => s + x[1], 0), below = t.filter(x => x[0] < p).reduce((s, x) => s + x[1], 0);
+  const at = (t.find(x => x[0] === p) || [0, 0])[1], above = tot - below - at;
+  return {t, tot, below, at, above, year: sp.ptTotals.year, top: t[t.length - 1][0]};
+}
+const standWho = res => res === "R" ? "residents" : "nonresidents";
+function standText(sp, res, p, short){
+  const s = standing(sp, res, p); if (!s) return "";
+  const what = `${standWho(res)} with ${sp.short.toLowerCase()} points`;
+  if (short) return p > s.top ? `more points than any of the ${what}` : `more points than ${pct(s.below / s.tot)} of ${what}`;
+  if (p > s.top) return `more than any of the ${fmt(s.tot)} ${what} going into the ${s.year} draw (the most anyone held was ${s.top}).`;
+  return `more than ${fmt(s.below)} of the ${fmt(s.tot)} ${what} going into the ${s.year} draw (${pct(s.below / s.tot)}). ${fmt(s.above)} held more (${pct(s.above / s.tot)}) and ${fmt(s.at)} held exactly ${p}.`;
+}
+function standHtml(st, sp){
+  const res = curRes(), p = ptsOf(activeProfile(), sp.key), s = standing(sp, res, p ?? -1);
+  if (!st.noProj || !s) return "";
+  const W = 300, H = 72, max = Math.max(...s.t.map(x => x[1])), bw = W / s.t.length;
+  const bars = s.t.map((x, i) => { const h = Math.max(1, x[1] / max * (H - 14));
+    return `<rect x="${(i * bw + 1).toFixed(1)}" y="${(H - 12 - h).toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${h.toFixed(1)}" class="${x[0] === p ? "me" : x[0] > p && p != null ? "hi" : ""}"><title>${x[0]} point${x[0] === 1 ? "" : "s"}: ${fmt(x[1])} ${standWho(res)}</title></rect>` +
+      (x[0] === 1 || x[0] % 5 === 0 ? `<text x="${(i * bw + bw / 2).toFixed(1)}" y="${H - 1}">${x[0]}</text>` : ""); }).join("");
+  const name = esc(activeProfile().name);
+  return `<div class="stand"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(`${sp.short} point holders by points, going into the ${s.year} draw`)}">${bars}</svg>` +
+    `<p><b>Statewide, ${esc(sp.short.toLowerCase())} (${standWho(res)}):</b> ${p == null ? `${fmt(s.tot)} ${standWho(res)} held 1 to ${s.top} points going into the ${s.year} draw. Enter ${name}'s points to see where they stand.`
+      : p === 0 ? `all ${fmt(s.tot)} ${standWho(res)} who held points going into the ${s.year} draw had more than ${name}.`
+      : `${name}'s ${p} point${p === 1 ? "" : "s"}: ${esc(standText(sp, res, p))}`}` +
+    ` <span class="na">WGFD's <a href="${esc(sp.ptTotals.source)}" target="_blank" rel="noopener">preference point totals</a>, every point holder whether or not they applied, 0 points not counted. The ${s.year} totals are the newest; ${name}'s points are the ones held now.</span></p></div>`;
+}
+
+// Nonresidents choose the regular or the special draw (the special costs more): the same hunt's
+// guaranteed points in both, every year, side by side.
+function regSpecHtml(st, sp, h){
+  const res = curRes();
+  if (!st.pools || (res !== "N" && res !== "S") || !h.quota.N || !h.quota.S || !(h.quota.N[0] && h.quota.S[0])) return "";
+  const sys = sp.system;
+  const yr = (y, pool) => {
+    if (y === String(st.drawYear)){ const x = analyze(h, pool, sys, true); return x.noTags ? null : {g: x.guarPts, tags: x.tags, apps: x.apps}; }
+    const e = h.hist && h.hist[y]; if (!e) return null;
+    const d = pastDraw(e, pool, sys); if (!d) return null;
+    return {g: d.guar, tags: d.tags, apps: (e[pool] || []).reduce((s, r) => s + r[1], 0)};
+  };
+  const ys = [...Object.keys(h.hist || {}).sort(), String(st.drawYear)];
+  const cell = v => !v ? `<td class="na">—</td>` : `<td>${v.g == null ? `<span class="na">random only</span>` : `<b>${v.g}</b>`}<span class="na"> · ${fmt(v.tags)} tag${v.tags === 1 ? "" : "s"} · ${fmt(v.apps)} applied</span></td>`;
+  const rows = ys.map(y => [y, yr(y, "N"), yr(y, "S")]).filter(([, a, b]) => a || b);
+  if (!rows.length) return "";
+  const last = rows[rows.length - 1], d = last[1] && last[2] && last[1].g != null && last[2].g != null ? last[1].g - last[2].g : null;
+  const lead = d == null ? "" : d > 0 ? `In ${last[0]} the special draw took <b>${d} fewer point${d === 1 ? "" : "s"}</b>.` : d < 0 ? `In ${last[0]} the special draw took ${-d} more point${d === -1 ? "" : "s"}.` : `In ${last[0]} both took the same points.`;
+  return dsec("rs", "Regular vs special draw (nonresidents)",
+    `<table class="pts rs"><thead><tr><th>Year</th><th class="${res === "N" ? "cur" : ""}">Regular: guaranteed</th><th class="${res === "S" ? "cur" : ""}">Special: guaranteed</th></tr></thead><tbody>` +
+    rows.map(([y, a, b]) => `<tr><td>${y}</td>${cell(a)}${cell(b)}</tr>`).join("") + `</tbody></table>` +
+    `<p class="na yby-note">${lead} Guaranteed points in each draw, 1st choice. Your points count the same in both; the special license costs more.</p>`);
+}
 // Colorado bear: CPW's bear report has no hunter counts, so no harvest column at all.
 const hasHarvest = sp => !!sp && sp.hunts.some(h => h.harvest);
 // Value used by both sorting and the column filters (percent columns in 0-100).
@@ -1321,6 +1445,9 @@ function colVal(h, a, key, p){
     case "mine": { const o = oddsAt(a.model, p); return o == null ? null : o * 100; }
     case "proj": return a.model ? a.model.guarPts : null;
     case "psplit": return a.model && !a.model.randomOnly && !a.model.all ? a.model.split : null;
+    case "rnd": { const r = lastRandom(a); return r && r.chance != null ? r.chance * 100 : null; }
+    // Points to spare over this year's guaranteed level (negative: short by that many).
+    case "past": return p == null || a.noTags || a.guarPts == null ? null : p - a.guarPts;
   }
   return null;
 }
@@ -1329,7 +1456,9 @@ const natKey = s => s.toLowerCase().replace(/\d+/g, n => n.padStart(6, "0"));
 const natCmp = (x, y) => x.localeCompare(y, undefined, {numeric: true});
 function sortVal(h, a, key, p){
   if (key === "unit") return natKey(h.unit + " " + h.weapon);
-  const v = colVal(h, a, key, p);
+  let v = colVal(h, a, key, p);
+  // Same margin: the hunt drawn in more past years first (a hundredth per year, under a point).
+  if (key === "past" && v != null) v += pastDraws(curState(), h, curRes(), a, p).filter(x => x.s === "drew").length / 100;
   return v == null ? (ui.sort.dir > 0 ? Infinity : -Infinity) : v;
 }
 const activeFilters = () => Object.entries(ui.filters).filter(([k, f]) => k === "unit" ? f.units && f.units.length : f.min != null || f.max != null);
@@ -1399,6 +1528,7 @@ function render(){
   $("#onlyRunTog").hidden = noGuar; $("#prWrap").hidden = noGuar || !!st.noProj;
   if (noGuar || st.noProj) delete ui.filters.proj;
   if (st.noProj) PROJ_KEYS.forEach(k => { delete ui.filters[k]; if (ui.sort.key === k) ui.sort = {key: "unit", dir: 1}; });
+  PAST_KEYS.filter(k => !st.noProj || (k === "past" && noPtsPool(sp))).forEach(k => { delete ui.filters[k]; if (ui.sort.key === k) ui.sort = {key: "unit", dir: 1}; });
   if (typeof showCurrentSpecies === "function") showCurrentSpecies();
   if (typeof renderPin === "function") renderPin();
   $("#starView").hidden = !ui.starView;
@@ -1447,7 +1577,7 @@ function render(){
     `<span class="s-stat"><b>${fmt(totApps)}</b> <span class="d-only">${st.drawYear} first-choice </span>applicants</span>` +
     `<span class="d-only">${drawTypeText(sp)}</span>` +
     (sp.pooled ? `<span class="d-only">Residents and nonresidents draw together</span>` : "") +
-    (p == null ? `<span class="d-only">Enter ${esc(prof.name)}'s ${esc(sp.short || sp.label)} points above to ${st.noProj ? "mark them in each hunt's tables" : "see odds"}.</span>` : noPtsPool(sp) ? `<span class="d-only">Everyone has the same chance.</span>` : `<span class="d-only">${esc(prof.name)}: <b>${p}</b> pt${p === 1 ? "" : "s"}</span>`) +
+    (p == null ? `<span class="d-only">Enter ${esc(prof.name)}'s ${esc(sp.short || sp.label)} points above to ${st.noProj ? "mark them in each hunt's tables" : "see odds"}.</span>` : noPtsPool(sp) ? `<span class="d-only">Everyone has the same chance.</span>` : `<span class="d-only">${esc(prof.name)}: <b>${p}</b> pt${p === 1 ? "" : "s"}${standing(sp, curRes(), p) && p > 0 ? `, <span title="${esc(standText(sp, curRes(), p))}">${esc(standText(sp, curRes(), p, true))} statewide</span>` : ""}</span>`) +
     `<span class="grp-acts">` +
     `<button type="button" class="link-btn trends-btn${ui.showTrends ? " on" : ""}" data-trends aria-pressed="${ui.showTrends}" title="Tag change${st.noProj ? " and point creep" : `, point creep and ${st.drawYear} vs projected`}">${ui.showTrends ? "Hide" : "Show"} trend columns</button>` +
     (grouped && list.length ?`<button type="button" class="link-btn" data-groups="collapse">Collapse all</button><button type="button" class="link-btn" data-groups="expand">Expand all</button>` : "") +
@@ -1553,11 +1683,13 @@ function rowHtml(st, sp, h, a, p, inGroup){
     // No points in this pool: no point creep or jumpers to show ("new hunt" read oddly there).
     dtags: trendCell(a.trend, "tags"), creep: noPtsPool(sp) ? `<span class="na">—</span>` : trendCell(a.trend, "pts"), demand: noPtsPool(sp) ? `<span class="na">—</span>` : demandCell(a.trend),
     proj: pGuar, psplit: pSplit, mine,
+    rnd: st.noProj ? rndCell(a) : "", past: st.noProj ? pastCell(st, h, a, p) : "",
   };
+  const edge = st.noProj ? pastClass(st, h, a, p) : o == null ? "" : oddsClass(o);
   // Each cell carries its column key (k-*) and a short label: on phones the row
   // becomes a card and shows only some cells, each under its label.
   // data-odds drives the colored left edge on phone cards (p-good / p-mid / p-bad).
-  return `<tr class="row${open ? " open" : ""}${inGroup ? " in-grp" : ""}" data-code="${esc(h.code)}" data-odds="${o == null ? "" : oddsClass(o)}" tabindex="0" aria-expanded="${open}">` +
+  return `<tr class="row${open ? " open" : ""}${inGroup ? " in-grp" : ""}" data-code="${esc(h.code)}" data-odds="${edge}" tabindex="0" aria-expanded="${open}">` +
     columns(st).map(c => `<td class="k-${c.key}${c.key === "star" ? " c-star l" : c.key === "unit" ? " l hunt" : ""}${c.proj ? " is-proj" : ""}"` +
       `${c.short ? ` data-label="${esc(c.short)}"` : ""}>${cell[c.key]}</td>`).join("") + `</tr>`;
 }
@@ -1745,7 +1877,7 @@ function detailHtml(st, sp, h, a, p, ncol){
       ? `<p class="na">No 1st-choice applicants for the ${fmt(a.tags)} tag${a.tags === 1 ? "" : "s"}${a.second ? `. They went to hunters who listed this hunt as a 2nd or later choice` : ""}.</p>` : `
       <table class="pts"><thead><tr><th>Points</th><th>Applied</th>${twoCol ? (wy ? "<th>By points</th><th>Random</th>" : "<th>Bonus drew</th><th>Random drew</th>") : "<th>Drew</th>"}<th>${st.drawYear} success</th>${st.noProj ? "" : `<th>${N} est.</th>`}<th class="l">Share drawn</th></tr></thead><tbody>${rows}</tbody></table>
       <div class="legend">${legend}</div>`)}
-      ${st.noProj ? levelHistHtml(st, sp, h, p) : ""}
+      ${st.noProj ? levelHistHtml(st, sp, h, p) + regSpecHtml(st, sp, h) : ""}
     </div>
     <div>
       ${trendHtml(st, sp, h, a)}
@@ -1764,6 +1896,7 @@ function detailHtml(st, sp, h, a, p, ncol){
         : hv[1] == null ? `${hv[3].toFixed(0)}% of permits filled · ${fmt(hv[2])} harvested on ${fmt(hv[0])} permits`
         : `${hv[3].toFixed(1)}% · ${fmt(hv[2])} harvested by ${fmt(hv[1])} hunter${hv[1] === 1 ? "" : "s"} afield (${fmt(hv[0])} permits)`}</dd>
       ${st.noProj ? "" : `<dt>${N} projection</dt><dd>${projText(a, st)}</dd>`}
+      ${st.noProj && lastRandom(a) && lastRandom(a).chance != null ? `<dt>${st.drawYear} random draw</dt><dd>${fmt(a.randTags)} license${a.randTags === 1 ? "" : "s"} among ${fmt(lastRandom(a).pool)} 1st-choice applicants${noPtsPool(sp) ? "" : " who didn't draw by points"}: <b>${pct(lastRandom(a).chance)}</b> each, whatever their points.</dd>` : ""}
     </dl>${promoHtml(sp, a, p)}</div>
   </div><button type="button" class="d-close" data-close="${esc(h.code)}">Close ▴</button></td></tr>`;
 }
@@ -1998,6 +2131,12 @@ function renderExplain(st, sp){
       const drop = [`${N} projected guaranteed / split`, `Your ${N} odds`, `Your entries`, `${D} vs projected`];
       for (let i = items.length - 1; i >= 0; i--) if (drop.includes(items[i][0])) items.splice(i, 1);
       if (pts && !none) items.push([`Every draw by point level`, `In each hunt's detail: for every draw year, how many 1st-choice applicants were at each point level and how many of them drew by points, the way WGFD reports it. WGFD lists the levels down to about where the licenses ran out and lumps everyone below into one row ("13 and under"), so the levels under that row aren't known for that year. Random-draw winners aren't reported by level.`]);
+      items.push([`${D} random-draw chance`, `${pts && !none ? `A quarter of each hunt's licenses go to a random draw among the 1st-choice applicants who didn't draw by points, one equal chance each whatever their points. ` : `Every license is drawn at random, one equal chance for each 1st-choice applicant. `}The chance is ${D}'s random licenses divided by those applicants, from WGFD's random-draw report ("83 for 892"). It's what the chance was in ${D}, not a forecast. Licenses left after 1st choices go to 2nd and 3rd choices, which aren't counted.`]);
+      if (pts && !none){
+        items.push([`Your points vs past draws`, `The active hunter's points against each draw's guaranteed level: "would draw" at or above it, "split group" at the level where the licenses by points ran out (some drew), or how many points short. Underneath, how many of the draws since ${D - 4} those points would have drawn by points; hover for each year. It sorts by points to spare over ${D}'s guaranteed, then by years drawn. Points short could still draw in the random draw.`]);
+        items.push([`Where you stand statewide`, `Under the points boxes: WGFD's preference point totals going into the ${D} draw, how many hunters held each point level for each species, whether or not they applied. 0 points isn't counted. They're statewide, not per hunt, so they don't say who applied where.`]);
+        if (st.pools) items.push([`Regular vs special`, `For nonresidents, each hunt's detail shows the guaranteed points in the regular and the special draw for every year side by side, so you can see what the higher fee buys.`]);
+      }
     }
     items.push([`Season dates`, `From WGFD's ${D} season regulations (chapters 5 to 9 and 15). "Archery" is the special archery season, which also needs an archery license. Where one license has windows with different limits (an antlerless-only late season, or only part of the area), the hunt detail says how each differs. Nonresident general licenses follow the general season of whichever hunt area you hunt, so they show no dates.`]);
     items.push([`Resident, regular, special`, `Wyoming draws residents, regular nonresidents and special nonresidents (a higher fee for the same licenses) separately, each with its own licenses and its own draw. Points belong to you, not the pool: a nonresident's elk points count in whichever of the regular or special draws they enter, so there's one points box per species. Residents have no points for elk, deer or antelope. The switch above the table picks the pool. Sheep, moose, goat and bison have no special draw.`]);
@@ -2281,6 +2420,7 @@ function renderHunter(){
   // switch that didn't blur it), so typing can never rename a different hunter.
   if (nameIn.dataset.prof !== prof.id){ nameIn.value = prof.name; nameIn.dataset.prof = prof.id; }
   $("#delProfBtn").disabled = ui.profiles.length < 2;
+  $("#stand").innerHTML = standHtml(st, sp);
   if (!storageOk) $("#ptsNote").textContent = "This browser isn't letting the page save. Points will be lost when you close it; use Export to keep a copy.";
 }
 

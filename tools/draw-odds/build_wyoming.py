@@ -668,6 +668,63 @@ def _pdf(sub, name, media_id):
     return p
 
 
+# Statewide preference point totals: how many hunters hold each point level "going into" a draw
+# (nonresident elk, deer, antelope on one sheet; resident and nonresident moose and bighorn
+# sheep on another). WGFD overwrites both files each year under the same media IDs, so the
+# cache is named by year and the build checks the sheet's own year. No 0-point counts.
+POINTS_IDS = {"aed": 29462, "sm": 2649}
+
+
+def point_totals(year):
+    """{species: {pool: [[points, hunters], ...]}} going into the `year` draw (pool R or N; the
+    special draw uses N's: the points are the same). {} when WGFD's sheet is for another year."""
+    cache = RAW / f"wyoming_points_{year}.json"
+    if cache.exists():
+        return json.loads(cache.read_text(encoding="utf-8"))
+    import pdfplumber
+    out = {}
+
+    def put(sp, pool, L, n):
+        if 1 <= L <= 40:                       # anything else is a totals row
+            out.setdefault(sp, {}).setdefault(pool, {})[L] = n
+    for kind, mid in POINTS_IDS.items():
+        p = _pdf("points", f"{year}_points_{kind}.pdf", mid)
+        t = pdfplumber.open(p).pages[0].extract_text() or ""
+        ys = set(re.findall(r"Going into the (\d{4}) Draw", t))
+        if ys != {str(year)}:
+            print(f"  point totals ({kind}): WGFD's sheet is for {sorted(ys) or 'an unknown year'}, not {year}; skipped")
+            p.unlink()
+            continue
+        sec, sp = "ae", None
+        for ln in t.splitlines():
+            if ln.startswith("Deer"):
+                sec = "d"
+            if "Bighorn" in ln:
+                sp = "sheep"
+            if "Moose" in ln:
+                sp = "moose"
+            if not re.fullmatch(r"[\d\s,]+", ln.strip()):
+                continue
+            nums = [int(x) for x in re.findall(r"\d+", ln.replace(",", ""))]
+            if kind == "aed" and sec == "ae":
+                w = len(nums) // 2                 # antelope | elk side by side
+                if len(nums) % 2 or w not in (2, 3):
+                    print(f"  point totals: skipped line {ln!r}")
+                    continue
+                put("antelope", "N", nums[0], nums[1]); put("elk", "N", nums[w], nums[w + 1])
+            elif kind == "aed":
+                if len(nums) in (2, 3):
+                    put("deer", "N", nums[0], nums[1])
+            elif sp and len(nums) >= 4 and nums[1] + nums[2] == nums[3]:
+                put(sp, "R", nums[0], nums[1]); put(sp, "N", nums[0], nums[2])
+    out = {sp: {pool: sorted([L, n] for L, n in m.items()) for pool, m in pools.items()} for sp, pools in out.items()}
+    for sp, pools in out.items():
+        print("  point totals " + sp + ": " + ", ".join(f"{k} {sum(n for _, n in v):,} hunters, 1-{v[-1][0]} pts" for k, v in pools.items()))
+    if out:
+        cache.write_text(json.dumps(out), encoding="utf-8")
+    return out
+
+
 def _num(x):
     return None if x in ("-", "–", "—", "") else float(x.replace(",", "").rstrip("%"))
 
@@ -1149,8 +1206,15 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
             choose_projection(sp, year)
     # hist[y].q = {pool: [tags, by points, random]}: the page's Tag change and year table compare
     # quotas, not licenses drawn (fewer when a hunt is undersubscribed).
+    # Statewide point totals going into the draw year (where a hunter stands among everyone
+    # holding points). Each pool that draws by points gets its sheet; the special draw uses N's.
+    PT = point_totals(year)
     for sp in species:
         sp.setdefault("dropin", {})
+        t = PT.get(sp["key"], {})
+        pt = {res: t["N" if res == "S" else res] for res in sp["pools"] if res not in sp["noPts"] and t.get("N" if res == "S" else res)}
+        if pt:
+            sp["ptTotals"] = {"year": year, "pools": pt, "source": MEDIA.format(POINTS_IDS["sm" if sp["key"] in ("moose", "sheep") else "aed"])}
     print(f"  {len(changed)} hunts changed license in earlier years:")
     for c in changed:
         print(f"    {c[0]} now {c[1]!r}; {c[2]}".encode("ascii", "replace").decode())

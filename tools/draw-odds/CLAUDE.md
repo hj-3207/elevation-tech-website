@@ -570,6 +570,21 @@ The owner: "For now let's just report last years guaranteed and that's all. And 
 - WGFD overwrites them each year. 2024 and 2025 came from the Internet Archive, 2026 from WGFD; 2022–2023 weren't found (the archive was partly offline).
 - They're statewide, not per hunt, so they can't fill a hunt's lumped row directly. As a lump shape (each hunt's biggest listed level, then the statewide level-to-level growth going down), they cut the draw re-run's miss from 1.52 to 1.47 on 2025–2026. That's still no better than last year +1, so they weren't used.
 
+### Hunter answers without a projection (2026-12-12, the owner asked for all four)
+
+All are facts from past draws. Template only when `st.noProj`; Utah and Colorado render identically to HEAD (`samecheck.py`).
+- **"<Name>'s points vs past draws" column** (`past`, far right; hidden in no-points pools).
+  - The pill compares the hunter's points to 2026's guaranteed: "would draw", "split group" (at the split level and some of it drew), or "N pts short".
+  - Underneath: "drew N of M years", by points, over every draw year with a points draw for that pool (`pastDraws`). A year with a quota and no 1st-choice applicants counts as guaranteed 0. The tooltip lists each year.
+  - Sort and filter use points to spare over 2026's guaranteed; ties go to more years drawn. The phone card's coloured edge follows the pill.
+- **"2026 random-draw chance" column** (`rnd`): random licenses ÷ the 1st-choice applicants who didn't draw by points (`lastRandom`). WGFD's random report lists exactly those (4,062 of 4,064 pools). In no-points pools it's licenses ÷ all applicants. It shows "no random tags" (a 1–3 license pool whose 25% rounds to 0), "everyone drew by points", or "all drew" when licenses ≥ applicants. The hunt detail repeats it as a "2026 random draw" line.
+- **Regular vs special** (`regSpecHtml`): the hunt detail for nonresidents (N or S) shows both draws' guaranteed points, tags and applicants for every year, with one line on how they compared in 2026. Example: E-019-2, regular 11 and special 8 in 2026.
+- **Where you stand statewide** (`standHtml`, `#stand` in the points panel; a short line in the summary):
+  - **Shows:** a bar chart of WGFD's point totals going into the draw year, with the hunter's level in orange, and "more than X of Y (Z%)".
+  - **Data:** `build_wyoming.point_totals(year)` downloads `media/29462` and `media/2649` to OneDrive `DrawOddsData\wyoming\points\<year>_points_{aed,sm}.pdf`. It checks the sheet's "Going into the <year> Draw" and skips a sheet for any other year. It caches `raw/wyoming_points_<year>.json`, and writes `sp.ptTotals = {year, pools: {R|N|S: [[pts, hunters]]}, source}`. The special draw (S) uses the nonresident sheet.
+  - **Limits:** 0 points isn't counted. The totals are a year behind the points a hunter enters, and the note says so.
+- **Notes:** "How the numbers are calculated" gains an item for each.
+
 **Link preview (2026-12-06):** `img/drawodds-og-wyoming.jpg`, from `og-card.html?wyoming`: the nonresident regular-draw elk table for Area 16 type 1 (everyone at 19–20 points drew, 3 of 10 at 18, then the random draw), chosen because its cut-off sits in the top rows.
 
 ## Backlog / ideas (owner agreed to "later")
