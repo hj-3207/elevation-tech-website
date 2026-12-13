@@ -910,7 +910,7 @@ def harvest_tables():
     return hv
 
 
-def hunt_harvest(key, code, desc, hv, areas=None, licensed=()):
+def hunt_harvest(key, code, desc, hv, areas=None, licensed=(), mixed=None):
     """h.harvest = [licenses sold or None, active hunters, harvested, success %], from the hunt
     area and type's row (residents and nonresidents together). Deer: the mule deer table, with the
     white-tailed deer the same licenses took as a 5th item [active, harvested]; white-tailed
@@ -932,6 +932,15 @@ def hunt_harvest(key, code, desc, hv, areas=None, licensed=()):
         keys = [f"{own:03d}-{typ}"] + [f"{a:03d}-{typ}" for a in (areas or []) if a != own]
         keys += [k for k, r in sorted(tab.items()) if len(r) > 4 and own in r[4] and k.endswith(f"-{typ}")
                  and k not in keys and k not in licensed]
+        # Rows that also count another license's holders (fifth review, 2026-12-13): a cross row
+        # listing an area with its own license of the type ("(54) 1" under area 65 counts 54-1
+        # holders hunting in 65 along with 65-1's). WGFD doesn't split them; the page says so.
+        if mixed is not None:
+            for k in keys:
+                r = tab.get(k)
+                for a in (r[4] if r and len(r) > 4 else []):
+                    if a != own and f"{a:03d}-{typ}" in licensed and f"{a}-{typ}" not in mixed:
+                        mixed.append(f"{a}-{typ}")
     rs = [tab.get(k) for k in keys]
     if not rs[0] or not rs[0][1]:
         return None
@@ -1104,13 +1113,16 @@ def where_note(key, code, se):
     valid on private land"): the name keeps the animal, so the rest goes here."""
     main = main_limitation(key, code, se)
     rest = main[len(_lim_head(main)):].strip(" ,;")
-    if not re.match(r"(?i)(valid|also)\b", rest) or re.fullmatch(r"(?i)valid in the entire area", rest):
+    # "Also valid in …" can come after another clause (bison 2-1: the National Elk Refuge permits,
+    # then "Also valid in Area 1 within the Clark's Fork …"; fifth review, 2026-12-13).
+    later = re.search(r"(?i)\b(also valid in|valid in (?!the entire area))", rest)
+    if not (re.match(r"(?i)(valid|also)\b", rest) or later) or re.fullmatch(r"(?i)valid in the entire area", rest):
         return None
     cap = lambda s: s[:1].upper() + s[1:]
     wins = sorted(se.get(f"{key}:{int(code.split('-')[0]):03d}-{code.split('-')[1]}") or [], key=lambda w: (w[1], w[2]))
     lims = list(dict.fromkeys(w[3] for w in wins))
     if len(lims) <= 1:
-        return ["Where valid", f"WGFD's {SEASON_YEAR} regulation for this license: “{cap(main)}.”"]
+        return ["Where valid", f"WGFD's {SEASON_YEAR} regulation for this license: “{cap(main).rstrip('.')}.”"]
     # Seasons with different wording (elk 23-1: only the archery window is also valid in Area
     # 128): each wording with its dates, so the badge doesn't stretch one season over all.
     M = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
@@ -1191,10 +1203,13 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
             if areas:
                 # Valid in several hunt areas (elk 25-1: 25 and 27). Listed on the page and found by search.
                 h["units"] = ", ".join(str(a) for a in sorted(set(areas)))
+            mix = []
             hv = hunt_harvest(key, code, descs[code], HV, sorted(set(areas)) if areas else None,
-                              licensed)
+                              licensed, mix)
             if hv:
                 h["harvest"] = hv
+                if mix:
+                    h["harvestMix"] = mix       # other licenses counted in the same WGFD rows
             hh = {}
             for y in hist_years:
                 e = {}
@@ -1202,8 +1217,11 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
                     x = pool_rows(y, res, code)
                     if x and x[0]:
                         e[res] = x[0]
-                    if x and x[1][0]:
-                        e.setdefault("q", {})[res] = x[1]      # also when nobody applied
+                    # The quota, also when nobody applied, and as [0, 0, 0] when people applied but the
+                    # pool had no licenses (fifth review: A-062-1 special 2024 had applicants and no
+                    # licenses, and without a quota the page's Tag change compared licenses drawn).
+                    if x and (x[1][0] or x[0]):
+                        e.setdefault("q", {})[res] = x[1]
                 if e:
                     hh[str(y)] = e
             if hh:
