@@ -584,6 +584,13 @@ All are facts from past draws. Template only when `st.noProj`; Utah and Colorado
   - **Data:** `build_wyoming.point_totals(year)` downloads `media/29462` and `media/2649` to OneDrive `DrawOddsData\wyoming\points\<year>_points_{aed,sm}.pdf`. It checks the sheet's "Going into the <year> Draw" and skips a sheet for any other year. It caches `raw/wyoming_points_<year>.json`, and writes `sp.ptTotals = {year, pools: {R|N|S: [[pts, hunters]]}, source}`. The special draw (S) uses the nonresident sheet.
   - **Limits:** 0 points isn't counted. The totals are a year behind the points a hunter enters, and the note says so.
 - **Notes:** "How the numbers are calculated" gains an item for each.
+- **Starred tab (Wyoming):** after applicants, the "2026 random-draw chance" column and one "<Name>'s points vs past draws" column per hunter ("no points" in no-points pools). Each row reads its own species' pool under `spOverride`; the phone card's coloured edge follows the active hunter's pill.
+
+**"How <State>'s draw works" (2026-12-12, owner's request):** `DRAW_HOW` in the template, one short paragraph per state in `#drawHow`, above the "Results from the 2026 draw…" line. The owner wants it very concise, just the rules that decide who gets a tag:
+- **Utah:** half to the most bonus points, half random with points + 1 entries; general deer by preference points.
+- **Colorado:** 1st choice by preference points plus the hybrid draw; weighted draw for moose, Rocky bighorn and goat; 2nd–4th choices don't use points.
+- **Wyoming:** 75% by points and 25% random; random-only pools; regular vs special.
+- **Upkeep:** update it if a state changes its rules (e.g. Colorado's 2028 split draw).
 
 **Link preview (2026-12-06):** `img/drawodds-og-wyoming.jpg`, from `og-card.html?wyoming`: the nonresident regular-draw elk table for Area 16 type 1 (everyone at 19–20 points drew, 3 of 10 at 18, then the random draw), chosen because its cut-off sits in the top rows.
 

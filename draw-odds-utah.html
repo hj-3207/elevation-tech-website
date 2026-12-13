@@ -91,6 +91,9 @@ main{position:relative;z-index:1;padding:8.5rem 1.5rem 4rem}
 }
 .st-menu .st-all{border-top:1px solid var(--border);margin-top:0.3rem;padding-top:0.6rem;border-radius:0 0 5px 5px;font-family:var(--mono);font-size:0.66rem;letter-spacing:0.08em;text-transform:uppercase;color:var(--orange-bright)}
 .divider{width:40px;height:2px;background:var(--orange);margin:1.1rem 0 1.25rem;border-radius:1px}
+.draw-how{color:var(--text);font-size:0.92rem;line-height:1.6;max-width:760px;margin:0 0 0.9rem;padding-left:0.85rem;border-left:2px solid var(--orange)}
+.draw-how:empty{display:none}
+.draw-how b{color:var(--orange-bright);font-weight:600}
 .page-sub{color:var(--muted);font-family:var(--mono);font-size:0.84rem;line-height:1.85;max-width:760px;margin-bottom:2.25rem}
 .page-sub b{color:var(--soft);font-weight:400}
 
@@ -595,9 +598,9 @@ dl.facts dd{margin:0;color:var(--text);line-height:1.6}
   table.main>tbody>tr.srow>td.k-proj{order:3} table.main>tbody>tr.srow>td.k-mine{order:4}
   table.main>tbody>tr.srow>td.k-mine2{order:5;grid-column:span 2}
   table.main>tbody>tr.srow>td.k-apps{order:10;grid-column:1} table.main>tbody>tr.srow>td.k-split{order:11}
-  table.main>tbody>tr.srow>td.k-psplit{order:12} table.main>tbody>tr.srow>td.k-harv{order:13}
-  table.main>tbody>tr.srow>td:is(.k-apps,.k-split,.k-harv,.k-psplit){border-top:1px solid var(--border)!important;padding-top:0.55rem}
-  table.main>tbody>tr.srow>td:is(.k-apps,.k-split,.k-harv,.k-psplit) .big{font-size:0.8rem;font-weight:700}
+  table.main>tbody>tr.srow>td:is(.k-psplit,.k-rnd){order:12} table.main>tbody>tr.srow>td.k-harv{order:13}
+  table.main>tbody>tr.srow>td:is(.k-apps,.k-split,.k-harv,.k-psplit,.k-rnd){border-top:1px solid var(--border)!important;padding-top:0.55rem}
+  table.main>tbody>tr.srow>td:is(.k-apps,.k-split,.k-harv,.k-psplit,.k-rnd) .big{font-size:0.8rem;font-weight:700}
   /* Pinned strip under the nav. */
   .m-pin{display:flex;position:fixed;left:0;right:0;z-index:40;align-items:center;gap:0.55rem;padding:0.5rem 1rem;border:0;border-bottom:1px solid var(--border-strong);
     background:rgba(10,10,10,0.94);backdrop-filter:blur(8px);color:var(--soft);font-family:var(--mono);font-size:0.66rem;letter-spacing:0.05em;text-transform:uppercase;
@@ -695,6 +698,8 @@ dl.facts dd{margin:0;color:var(--text);line-height:1.6}
   <div class="divider"></div>
   <!-- States still marked "building" in states.json (published for a look before review). -->
   <div class="build-banner" id="buildBanner" role="status" hidden></div>
+  <!-- One or two sentences on how this state's draw hands out tags (DRAW_HOW). -->
+  <p class="draw-how" id="drawHow"></p>
   <p class="page-sub" id="subtitle"></p>
   <!-- Cross-promotion, part 1 of 3: one quiet row of app icons saying who built this. -->
   <div class="maker-strip">
@@ -1510,12 +1515,19 @@ function renderMobileBar(cols){
 }
 
 // ---------- render ----------
+// The top-of-page summary of each state's draw: only the rules that decide who gets a tag.
+const DRAW_HOW = {
+  UT: `<b>How Utah's draw works:</b> on limited-entry and once-in-a-lifetime hunts, half the permits go to the applicants with the most bonus points and the other half are drawn at random, with one extra entry per point. General-season deer goes straight by preference points. Drawing costs your points.`,
+  CO: `<b>How Colorado's draw works:</b> 1st-choice licenses go to the most preference points; on the hardest hunts a few go to a random "hybrid" draw among applicants with 5+ points. Moose, Rocky Mountain bighorn and goat are a weighted random draw once you have 3 points. 2nd–4th choices don't use or cost points.`,
+  WY: `<b>How Wyoming's draw works:</b> where points apply (nonresident elk, deer and antelope; moose and sheep), 75% of licenses go to the most preference points and 25% are drawn at random among everyone left, points or not. Resident elk, deer and antelope, goat and bison are random only. Nonresidents choose the regular or the pricier special draw.`,
+};
 function render(){
   const st = curState(), sp = curSpecies(), prof = activeProfile(), p = ptsOf(prof);
   const N = nextYear(st);
   document.title = st.name + " Draw Odds | Elevation Technology";
   $("#title").innerHTML = `${esc(st.name)} <span>Draw Odds</span>`;
   $("#eyebrow").textContent = sp.label;
+  $("#drawHow").innerHTML = DRAW_HOW[st.state] || "";
   $("#subtitle").innerHTML = st.noProj
     ? `Results from the <b>${st.drawYear} draw</b>${hasHarvest(sp) ? ` and harvest from the <b>${harvYear(sp)} season</b>` : ""}.`
     : hasHarvest(sp)
@@ -2339,10 +2351,11 @@ function renderStarred(st){
   const np = !!st.noProj;
   const heads = ["", "Species", "Hunt", `${tagYear(st)} tags`, `${D} guaranteed at`]
     .concat(np ? [`${D} split group`, `${D} applicants`] : [`${N} projected guaranteed`, `${N} projected split`])
-    .concat(np ? [] : ui.profiles.map(p => `${p.name}'s ${N} odds`));
+    .concat(np ? [`${D} random-draw chance`] : [])
+    .concat(ui.profiles.map(p => np ? `${p.name}'s points vs past draws` : `${p.name}'s ${N} odds`));
   $("#starHead").innerHTML = heads.map((h, i) => `<th class="${i < 3 ? "l" : ""}${i === 0 ? " c-star" : ""}${!np && (i === 5 || i === 6) ? " is-proj" : ""}">${esc(h)}</th>`).join("");
   $("#starSum").innerHTML = list.length
-    ? `<b>${list.length}</b> starred hunt${list.length === 1 ? "" : "s"} across every species${np ? `, with the ${D} results` : `, with each hunter's ${N} odds at their points for that species`}. Click a hunt to open it in its species table.`
+    ? `<b>${list.length}</b> starred hunt${list.length === 1 ? "" : "s"} across every species${np ? `, with the ${D} results and each hunter's points against past draws` :`, with each hunter's ${N} odds at their points for that species`}. Click a hunt to open it in its species table.`
     : `Starred hunts from every species show up here.`;
   if (!list.length){
     $("#starBody").innerHTML = `<tr><td colspan="${heads.length}" class="star-empty">No starred hunts yet. Click the <b style="color:var(--orange)">★</b> next to any hunt in a species table to add it here.</td></tr>`;
@@ -2351,10 +2364,19 @@ function renderStarred(st){
   $("#starBody").innerHTML = list.map(({s, h}) => {
     let a;
     spOverride = s;
-    let vol, rol, res, adj;
+    let vol, rol, res, adj, rnd, past, pastEdge;
     // The row's own species decides the pool (curRes() falls back from special to regular for
     // moose, sheep, goat and bison), so the pool and its wording are read under the override.
-    try { res = curRes(); adj = resAdj(); a = analyze(h, res, s.system); vol = oneTagNote(a); rol = randomOnlyLabel(); } finally { spOverride = null; }
+    // Wyoming's random chance and points-vs-past cells read the pool the same way.
+    try {
+      res = curRes(); adj = resAdj(); a = analyze(h, res, s.system); vol = oneTagNote(a); rol = randomOnlyLabel();
+      if (np){
+        const nop = noPtsPool();
+        rnd = rndCell(a);
+        past = ui.profiles.map((prof, i) => `<td class="k-mine${i ? " k-mine2" : ""}" data-label="${esc(prof.name)}'s points vs past">${nop ? `<span class="na">no points</span>` : pastCell(st, h, a, ptsOf(prof, s.key))}</td>`).join("");
+        pastEdge = nop ? "" : pastClass(st, h, a, ptsOf(activeProfile(), s.key));
+      }
+    } finally { spOverride = null; }
     const id = st.state + ":" + h.code, m = a.model, nt = a.next;
     const randLbl = `<span class="na">${rol[0]}</span><span class="small">${rol[1]}</span>`;
     // Wyoming's nonresident general licenses have no resident pool at all.
@@ -2377,7 +2399,7 @@ function renderStarred(st){
         : `<span class="pill ${oddsClass(o)}">${pct(o)}</span><span class="small">${noPtsPool(s) ? "no points" : `${p} pt${p === 1 ? "" : "s"}`}</span>`}</td>`;
     }).join("");
     const ao = oddsAt(m, ptsOf(activeProfile(), s.key));
-    return `<tr class="srow" data-sp="${esc(s.key)}" data-code="${esc(h.code)}" data-odds="${ao == null ? "" : oddsClass(ao)}" tabindex="0">
+    return `<tr class="srow" data-sp="${esc(s.key)}" data-code="${esc(h.code)}" data-odds="${np ? pastEdge : ao == null ? "" : oddsClass(ao)}" tabindex="0">
       <td class="c-star l k-star"><button type="button" class="star" data-star="${esc(id)}" aria-pressed="true" aria-label="Unstar ${esc(h.unit)} ${esc(h.code)}">★</button></td>
       <td class="l sp k-sp">${s.icon ? `<img src="${esc(s.icon)}" alt="">` : ""}<span>${esc(s.short || s.label)}</span></td>
       <td class="l hunt k-unit"><div class="unit">${esc(h.unit)}</div><div class="meta">${esc(h.weapon)} · <span class="code">${esc(h.code)}</span></div></td>
@@ -2390,6 +2412,7 @@ function renderStarred(st){
         const aCell = `<td class="${np ? "" : "m-only "}k-apps" data-label="${D} applicants"><span class="big">${fmt(a.apps)}</span></td>`;
         return np ? sCell + aCell : aCell + sCell;
       })() +
+      (np ? `<td class="k-rnd" data-label="${D} random chance">${rnd}</td>${past}` : "") +
       (hasHarvest(s) ? `<td class="m-only k-harv" data-label="${harvYear(s)} harvest">${harvCell(h.harvest)}</td>` : "") + `</tr>`;
   }).join("");
 }
