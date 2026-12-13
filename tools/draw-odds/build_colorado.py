@@ -1022,7 +1022,10 @@ def choose_projection(species, draw_year):
                     c = cut.get(y, False)    # CPW's rule reads by-points draws (r[3]; = r[2] w/o hybrid)
                     si = split_index([(r[0], r[1], r[3] if c else r[2]) for r in cur], cpw=c)
                     bonus = sum((r[3] if c else r[2]) for i, r in enumerate(cur) if si is None or i <= si)
-                    act = 0 if y in left else U._actual_guar(cur, rule(y))
+                    # The page's everyone-drew rule (analyze): the quota is known for the draw year
+                    # only, and a hybrid species' draws by points are r[3].
+                    act = 0 if y in left else U._actual_guar(cur, rule(y), (h["quota"].get(res) or [0])[0] if y == draw_year else None,
+                                                             sum(r[3] for r in cur) if sp["rand"] == "hybrid" else None)
                     if bonus <= 0 or act is None:
                         continue
                     s = {"code": h["code"], "y": y, "prev": prev, "cur": cur, "bonus": bonus, "act": act}

@@ -623,12 +623,19 @@ def _bonus_round(pool, bonus):
     return 0, None              # everyone draws by points: 0 is guaranteed (drawModel's m.all)
 
 
-def _actual_guar(rows, system):
+def _actual_guar(rows, system, tags=None, by_pts=None):
+    """analyze()'s guaranteed level. tags: the quota when known (None for history years, which
+    have permits drawn only). by_pts: draws by points, when not the system's default column."""
     rows = sorted([r for r in rows if r[1] > 0], key=lambda r: -r[0])
     if not rows:
         return None
-    if sum(r[2] for r in rows) >= sum(r[1] for r in rows):
-        return 0                # everyone who applied drew (analyze(): the owner's rule, 2026-12-06)
+    apps = sum(r[1] for r in rows)
+    if sum(r[2] for r in rows) >= apps:
+        # Everyone who applied drew: 0 only if a 0-point applicant was sure to draw too (all of
+        # them by points, or more tags than applicants). The owner's rule, refined 2026-12-12.
+        by = by_pts if by_pts is not None else sum(r[3] for r in rows) if system == "bonus" else sum(r[2] for r in rows)
+        if tags is None or by >= apps or tags > apps:
+            return 0
     if system == "bonus":
         idx = max([i for i, r in enumerate(rows) if r[3] > 0], default=-1)
         if idx < 0:
@@ -675,7 +682,7 @@ def fit_dropins(species, draw_year):
                     prev = sorted([r for r in prev if r[1] > 0], key=lambda r: -r[0])
                     cur = [r for r in cur if r[1] > 0]
                     bonus = sum(r[3] for r in cur) if sp["system"] == "bonus" else sum(r[2] for r in cur)
-                    act = _actual_guar(cur, sp["system"])
+                    act = _actual_guar(cur, sp["system"], (h["quota"].get(res) or [0])[0] if y == draw_year else None)
                     if bonus > 0 and act is not None:
                         by_year.setdefault(y, []).append((prev, cur, bonus, act))
 

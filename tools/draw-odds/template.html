@@ -1064,12 +1064,16 @@ function analyze(h, res, system, light){
   // too, so guaranteed is 0, not the lowest level that happened to apply (the owner's call,
   // 2026-12-06; deer 8-3 WY: 9 licenses, 1 applicant at 1 point). Mirrored by the builds'
   // actual-guaranteed functions (build_utah._actual_guar, build_wyoming.actual_guar).
-  // Wyoming's points pools (the owner's call, 2026-12-12): only when everyone drew BY POINTS.
-  // A random winner was lucky, not guaranteed (deer 36-1 special 2026: 2 of 3 at 1 point drew by
-  // points, the third at random), so there guaranteed stays the points draw's level.
-  // Mirrored by build_wyoming.actual_guar.
-  const byPts = curSpecies().rand === "wy" && !noPtsPool();
-  if (a.tags && (byPts ? a.bonusDrew : a.drew) >= a.apps){ a.allDrew = true; a.guarPts = 0; }
+  // Refined 2026-12-12 (the owner's call, all states): 0 only if a 0-point applicant was sure to
+  // draw too, i.e. everyone drew by points, or there were more tags than applicants. Where the
+  // random round handed out exactly the last tag (deer 36-1 WY special 2026: 2 of 3 at 1 point drew
+  // by points, the third at random; La Sal elk UT residents 2026: 9 tags, 9 applicants), one more
+  // applicant would have missed, so guaranteed stays the points draw's level. Pure random draws
+  // (no points, weighted) keep "everyone drew". Mirrored by build_utah._actual_guar and
+  // build_wyoming.actual_guar.
+  const spx = curSpecies(), allRand = spx.rand === "weighted" || spx.rand === "flat" || noPtsPool(spx);
+  const ptsDrew = system === "bonus" || spx.rand === "hybrid" ? a.bonusDrew : a.drew;
+  if (a.tags && a.drew >= a.apps && (allRand || h.drawnQuota || ptsDrew >= a.apps || a.tags > a.apps)){ a.allDrew = true; a.guarPts = 0; }
   // No tags for this residency (e.g. a Colorado code with no nonresident licenses): nobody
   // drew, so there's no guaranteed level or split, only people who applied anyway.
   a.noTags = !a.tags;
@@ -1089,7 +1093,10 @@ function analyze(h, res, system, light){
 function histAnalyze(e, res, system){
   const rows = (e && e[res]) || [];
   const tot = rows.reduce((s, r) => s + r[2], 0), bon = rows.reduce((s, r) => s + r[3], 0);
-  return analyze({rows: {[res]: rows}, quota: {[res]: [tot, bon, tot - bon]}, cpwCut: e && e.cpwCut, leftover: e && e.leftover}, res, system, true);
+  // Wyoming keeps each year's quota (e.q); Utah's and Colorado's history has permits drawn only,
+  // so "more tags than applicants" can't be told there (drawnQuota keeps the old everyone-drew rule).
+  const q = e && e.q && e.q[res];
+  return analyze({rows: {[res]: rows}, quota: {[res]: q || [tot, bon, tot - bon]}, drawnQuota: !q, cpwCut: e && e.cpwCut, leftover: e && e.leftover}, res, system, true);
 }
 // Tags and guaranteed points for an earlier draw.
 // Wyoming's history keeps each year's quota (e.q[res] = [tags, by points, random]): tags compare

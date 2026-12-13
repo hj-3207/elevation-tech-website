@@ -480,11 +480,14 @@ def bonus_guar(pool, bonus):
     return math.ceil(guar)
 
 
-def actual_guar(rows):
-    """analyze()'s guaranteed level (bonus branch: by-points draws, r[3])."""
+def actual_guar(rows, tags=None):
+    """analyze()'s guaranteed level (bonus branch: by-points draws, r[3]). tags: that year's quota."""
     rows = sorted([r for r in rows if r[1] > 0], key=lambda r: -r[0])
-    if rows and sum(r[3] for r in rows) >= sum(r[1] for r in rows):
-        return 0           # everyone who applied drew by points (analyze(); the owner's rule, 2026-12-12)
+    apps = sum(r[1] for r in rows)
+    # Everyone drew and a 0-point applicant was sure to as well: all by points, or more licenses
+    # than applicants (analyze(); the owner's rule, refined 2026-12-12).
+    if rows and sum(r[2] for r in rows) >= apps and (sum(r[3] for r in rows) >= apps or (tags or 0) > apps):
+        return 0
     idx = max((i for i, r in enumerate(rows) if r[3] > 0), default=None)
     if idx is None:
         return None
@@ -523,11 +526,13 @@ def choose_projection(sp, draw_year):
                 years[draw_year] = h["rows"][res]
             tags = {int(y): t["q"][res][1] for y, t in (h.get("hist") or {}).items() if t.get("q", {}).get(res)}
             tags[draw_year] = h["quota"].get(res, [0, 0, 0])[1]
+            total = {int(y): t["q"][res][0] for y, t in (h.get("hist") or {}).items() if t.get("q", {}).get(res)}
+            total[draw_year] = h["quota"].get(res, [0, 0, 0])[0]
             for y in sorted(years):
                 prev, cur = years.get(y - 1), years[y]
                 if not prev or not cur or not tags.get(y):
                     continue
-                g0, g1 = actual_guar(prev), actual_guar(cur)
+                g0, g1 = actual_guar(prev, total.get(y - 1)), actual_guar(cur, total.get(y))
                 if not g0 or g1 is None:            # not competitive last year
                     continue
                 samples.append({"code": h["code"], "y": y, "prev": prev, "cur": cur, "bonus": tags[y], "act": g1, "g0": g0})
