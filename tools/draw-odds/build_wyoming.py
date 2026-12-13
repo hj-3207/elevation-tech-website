@@ -22,7 +22,7 @@ Run:
     python -P tools/draw-odds/build_wyoming.py --assemble # data/draw-odds/wy-2026.json + preview page
 See tools/draw-odds/CLAUDE.md (Wyoming).
 """
-import argparse, html as htmllib, json, math, re, sys, urllib.request
+import argparse, html as htmllib, itertools, json, math, re, sys, urllib.request
 from pathlib import Path
 
 TOOL = Path(__file__).resolve().parent
@@ -91,7 +91,23 @@ def discover(page_html=None):
             else:
                 continue
             found.setdefault((sp, year, draw, pool), int(mid))
+    for k, mid in WRONG_LINKS.items():
+        if k in found:
+            found[k] = mid
     return found
+
+
+# WGFD's odds page links its 2020 reports (dated 5/1/2020; media 16745, 16746, 16751) under 2022
+# for these three. The real 2022 reports (dated 4/25/2022) are on WGFD's site, just not linked.
+# Found 2026-12-12 by trying the unused media ids next to the other 2022 moose/sheep/bison files.
+WRONG_LINKS = {("goat", 2022, "rand", "N"): 22160, ("goat", 2022, "rand", "R"): 22171,
+               ("bison", 2022, "rand", "N"): 22166}
+
+
+def report_year(path):
+    """The year in the report header's "Date: m/d/yyyy", or None."""
+    m = re.search(r"Date:\s*\d{1,2}/\d{1,2}/(20\d\d)", " ".join(itertools.islice(pdf_lines(path), 6)))
+    return int(m.group(1)) if m else None
 
 
 # --------------------------------------------------------------------------- parsing
@@ -235,12 +251,20 @@ def main():
         name = f"{y}_{sp}_{draw}_{pool}.pdf"
         dest = PDF_DIR / name
         url = f"https://wgfd.wyo.gov/media/{mid}/download"
+        if dest.exists() and sources.get(name) not in (None, url):
+            # The link was corrected (WRONG_LINKS): keep the old file aside and fetch again.
+            dest.replace(dest.with_name(dest.stem + ".replaced.pdf"))
+            (RAW / f"wyoming_{sp}_{y}.json").unlink(missing_ok=True)
         if not dest.exists():
             body = get(url)
             if not body.startswith(b"%PDF"):
                 print(f"  ! {name}: not a PDF ({url})"); continue
             dest.write_bytes(body)
             print(f"  downloaded {name} ({len(body) // 1024} KB)")
+        ry = report_year(dest)
+        if ry is not None and ry != y:
+            print(f"  ! {name}: the report is dated {ry}, not {y} ({url}); left out")
+            continue
         sources[name] = url
         by_sp_year.setdefault((sp, y), []).append((draw, pool, dest))
     src_f.write_text(json.dumps(dict(sorted(sources.items())), indent=1), encoding="utf-8")
@@ -459,8 +483,8 @@ def bonus_guar(pool, bonus):
 def actual_guar(rows):
     """analyze()'s guaranteed level (bonus branch: by-points draws, r[3])."""
     rows = sorted([r for r in rows if r[1] > 0], key=lambda r: -r[0])
-    if rows and sum(r[2] for r in rows) >= sum(r[1] for r in rows):
-        return 0           # everyone who applied drew (analyze(): the owner's rule, 2026-12-06)
+    if rows and sum(r[3] for r in rows) >= sum(r[1] for r in rows):
+        return 0           # everyone who applied drew by points (analyze(); the owner's rule, 2026-12-12)
     idx = max((i for i, r in enumerate(rows) if r[3] > 0), default=None)
     if idx is None:
         return None
@@ -578,7 +602,7 @@ def choose_projection(sp, draw_year):
         dsp, byh = rates(samples)
         sp["proj"][res] = {"method": method, "d": [round(x, 4) for x in dsp] if method != "plain" else None,
                            "mae": mae, "bias": bias, "exact": exact, "n": len(err["plain"]),
-                           "years": f"{years[1]}–{years[-1]}"}
+                           "years": f"{years[1]}â€“{years[-1]}"}
         if method == "E":
             for h in sp["hunts"]:
                 if h["code"] in byh:
@@ -591,7 +615,7 @@ def _years(ys):
     """[2022, 2023, 2024] -> '2022-24'; [2023] -> '2023'; [2022, 2024] -> '2022, 2024'."""
     ys = sorted(ys)
     if len(ys) > 1 and ys[-1] - ys[0] == len(ys) - 1:
-        return f"{ys[0]}–{str(ys[-1])[2:]}"
+        return f"{ys[0]}â€“{str(ys[-1])[2:]}"
     return ", ".join(map(str, ys))
 
 
@@ -726,7 +750,7 @@ def point_totals(year):
 
 
 def _num(x):
-    return None if x in ("-", "–", "—", "") else float(x.replace(",", "").rstrip("%"))
+    return None if x in ("-", "â€“", "â€”", "") else float(x.replace(",", "").rstrip("%"))
 
 
 def _lines(pg):
@@ -822,7 +846,7 @@ def _harvest_small(path):
                     types.append((y, m.group(2), "(" in text.split("Type")[0]))
                 elif lone:
                     types.append((y, lone[0], False))  # bison: the type number alone
-                m = re.search(r"(Resident|Nonresid\w+|Total)\s+((?:(?:[\d,.]+%?|[-–])\s+)+)", text + " ")
+                m = re.search(r"(Resident|Nonresid\w+|Total)\s+((?:(?:[\d,.]+%?|[-â€“])\s+)+)", text + " ")
                 if m:
                     rows.append((y, m.group(1), m.group(2).split()))
             g, grp = 0, []
@@ -1033,7 +1057,7 @@ def hunt_seasons(key, code, se):
         label = "Archery" if kind == "Archery" or "archery only" in lim.lower() else "Regular season"
         if lim != main and not main.startswith(lim):
             extra = lim[len(head):].strip(" ,;") if head and lim.startswith(head) and len(lim) > len(head) else lim
-            label += " · " + extra[:1].lower() + extra[1:]
+            label += " Â· " + extra[:1].lower() + extra[1:]
         out.append([label, s, e])
     return out
 
@@ -1073,13 +1097,13 @@ def where_note(key, code, se):
     wins = sorted(se.get(f"{key}:{int(code.split('-')[0]):03d}-{code.split('-')[1]}") or [], key=lambda w: (w[1], w[2]))
     lims = list(dict.fromkeys(w[3] for w in wins))
     if len(lims) <= 1:
-        return ["Where valid", f"WGFD's {SEASON_YEAR} regulation for this license: “{cap(main)}.”"]
+        return ["Where valid", f"WGFD's {SEASON_YEAR} regulation for this license: â€œ{cap(main)}.â€"]
     # Seasons with different wording (elk 23-1: only the archery window is also valid in Area
     # 128): each wording with its dates, so the badge doesn't stretch one season over all.
     M = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
     day = lambda s: f"{M[int(s[5:7]) - 1]} {int(s[8:])}"
-    span = lambda w: f"{day(w[1])}–{day(w[2])}" if w[1][5:7] != w[2][5:7] else f"{day(w[1])}–{int(w[2][8:])}"
-    parts = [f"{', '.join(span(w) for w in wins if w[3] == L)}: “{cap(L)}”" for L in lims]
+    span = lambda w: f"{day(w[1])}â€“{day(w[2])}" if w[1][5:7] != w[2][5:7] else f"{day(w[1])}â€“{int(w[2][8:])}"
+    parts = [f"{', '.join(span(w) for w in wins if w[3] == L)}: â€œ{cap(L)}â€" for L in lims]
     return ["Where valid", f"WGFD's {SEASON_YEAR} regulation for this license, by season. " + "; ".join(parts) + "."]
 
 
@@ -1141,7 +1165,7 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
                 continue           # the owner doesn't track small-bull licenses (4 or 5 points or less)
             # Codes carry a species letter (E-007-1): WGFD's area-type numbers repeat across
             # species, and the page keys stars and open hunts by state and code.
-            h = {"code": f"{LETTER[key]}-{code}", "unit": unit, "units": "", "weapon": f"{typ} · {desc}" if typ != "General" else "Nonresident license for the whole region",
+            h = {"code": f"{LETTER[key]}-{code}", "unit": unit, "units": "", "weapon": f"{typ} Â· {desc}" if typ != "General" else "Nonresident license for the whole region",
                  "seasons": hunt_seasons(key, code, SE), "wtype": wtype_of(key, code, desc), "notes": hunt_notes(key, code, descs[code], rows),
                  "map": "", "quota": quota, "rows": rows}
             wn = where_note(key, code, SE)
@@ -1179,7 +1203,7 @@ def assemble(year=2026, hist_years=(2022, 2023, 2024, 2025)):
                 if dy and str(y) in hh and kind(dy) != kind(descs[code]):
                     was.setdefault(nice_desc(dy), []).append(y)
             if was:
-                txt = "; ".join(f"{_years(ys)}: “{d}”" for d, ys in was.items())
+                txt = "; ".join(f"{_years(ys)}: â€œ{d}â€" for d, ys in was.items())
                 h["notes"].append(["Changed", f"A different license under the same number in earlier years ({txt}, in WGFD's draw report"
                                    " wording, cut at 20 characters). Those years' draws, the trends and the harvest figure are for that license."])
                 changed.append((h["code"], descs[code], txt))
