@@ -353,6 +353,7 @@ table.pts.lvlh td.lh-none{color:var(--muted)}
 table.pts.lvlh td.lh-all{color:#fff}
 table.pts.lvlh td.lh-some,.lh-key.lh-some{color:var(--orange-bright);font-weight:700}
 table.pts.lvlh td.lh-mine{box-shadow:inset 0 0 0 1.5px var(--orange)}
+table.pts td.rnd-est{text-decoration:underline dotted var(--subtle);text-underline-offset:3px;cursor:help}
 table.pts.lvlh .lh-u{display:block;font-size:0.6rem;color:var(--muted);font-weight:400}
 /* Wyoming: regular vs special, and where the hunter stands statewide */
 .dsec[data-sec="rs"]{margin-top:1.4rem}
@@ -1507,7 +1508,9 @@ function colVal(h, a, key, p){
     case "mine": { const o = oddsAt(a.model, p); return o == null ? null : o * 100; }
     case "proj": return a.model ? a.model.guarPts : null;
     case "psplit": return a.model && !a.model.randomOnly && !a.model.all ? a.model.split : null;
-    case "rnd": { const r = lastRandom(a); return r && r.chance != null ? r.chance * 100 : null; }
+    // "Everyone drew by points" (random licenses, nobody left for them) sorts and filters as 100%,
+    // like "all drew", so a "50% or better" filter keeps the surest hunts (the owner's call, 2026-12-13).
+    case "rnd": { const r = lastRandom(a); return !r ? null : r.chance != null ? r.chance * 100 : 100; }
     // Points to spare over this year's guaranteed level (negative: short by that many).
     case "past": return p == null || a.noTags || a.guarPts == null ? null : p - a.guarPts;
   }
@@ -1922,6 +1925,11 @@ function detailHtml(st, sp, h, a, p, ncol){
   // by-points tags at all: every license is drawn at random, so one "Drew" column.
   const allRandom = sp.rand === "weighted" || noPtsPool(sp);
   const twoCol = sp.system === "bonus" && !allRandom;
+  // Wyoming's random draw ignores points, so below the split every level's chance is the same: the
+  // hunt's random-draw chance. WGFD doesn't say which levels its winners came from, so the Random
+  // column is an even spread, but the success % there is that real chance (the owner asked, 2026-12-13).
+  const wyR = sp.rand === "wy" && twoCol ? lastRandom(a) : null;
+  const wyTip = wyR && wyR.chance != null ? `Below the split everyone has the same random-draw chance, ${fmt(wyR.tags)} license${wyR.tags === 1 ? "" : "s"} for ${fmt(wyR.pool)}: the random draw ignores points. WGFD doesn't report which levels the winners came from, so the Random column spreads them evenly; this percentage is that chance.` : "";
   const rows = a.rows.map(r => {
     const bon = r[3], ran = r[2] - r[3];
     // The hunter's row: their level, or Wyoming's lumped bottom row when their points are in it
@@ -1937,7 +1945,7 @@ function detailHtml(st, sp, h, a, p, ncol){
       ? `<span title="${esc(`${N} odds at ${lo} point${lo === 1 ? "" : "s"} to ${r[0]} points`)}">${pct(oddsAt(a.model, lo))}–${pct(oddsAt(a.model, r[0]))}</span>`
       : pct(oddsAt(a.model, r[0]));
     return `<tr class="${cls}"><td${tip ? ` title="${esc(tip)}"` : ""}>${lbl}</td><td>${fmt(r[1])}</td>${twoCol ? `<td>${fmt(bon)}</td><td>${fmt(ran)}</td>` : `<td>${fmt(r[2])}</td>`}
-      <td>${pct(r[2]/r[1])}</td>${st.noProj ? "" : `<td class="est">${est}</td>`}<td class="bar"><div class="barbox" style="width:${Math.max(w,2).toFixed(1)}%" title="${fmt(r[1])} applicant${r[1] === 1 ? "" : "s"}">
+      <td${wyTip && ran > 0 ? ` class="rnd-est" title="${esc(bon > 0 ? `${fmt(bon)} of ${fmt(r[1])} drew by points; the rest had the random-draw chance. ` + wyTip : wyTip)}"` : ""}>${pct(r[2]/r[1])}</td>${st.noProj ? "" : `<td class="est">${est}</td>`}<td class="bar"><div class="barbox" style="width:${Math.max(w,2).toFixed(1)}%" title="${fmt(r[1])} applicant${r[1] === 1 ? "" : "s"}">
       ${twoCol ? `<i class="b" style="width:${(bon/r[1]*100).toFixed(1)}%"></i><i class="r" style="width:${(ran/r[1]*100).toFixed(1)}%"></i>` : `<i class="${allRandom ? "r" : "b"}" style="width:${(r[2]/r[1]*100).toFixed(1)}%"></i>`}</div></td></tr>`;
   }).join("");
   const wy = sp.rand === "wy";
@@ -1964,7 +1972,7 @@ function detailHtml(st, sp, h, a, p, ncol){
   return `<tr class="detail"><td colspan="${ncol}"><div class="detail detail-grid">
     <div>${dsec("pl", noPtsPool(sp) ? `${st.drawYear} draw (${resWho()})` : `${st.drawYear} draw by point level (${resWho()})`, a.noFirst
       ? `<p class="na">No 1st-choice applicants for the ${fmt(a.tags)} tag${a.tags === 1 ? "" : "s"}${a.second ? `. They went to hunters who listed this hunt as a 2nd or later choice` : ""}.</p>` : `
-      <table class="pts"><thead><tr><th>Points</th><th>Applied</th>${twoCol ? (wy ? "<th>By points</th><th>Random</th>" : "<th>Bonus drew</th><th>Random drew</th>") : "<th>Drew</th>"}<th>${st.drawYear} success</th>${st.noProj ? "" : `<th>${N} est.</th>`}<th class="l">Share drawn</th></tr></thead><tbody>${rows}</tbody></table>
+      <table class="pts"><thead><tr><th>Points</th><th>Applied</th>${twoCol ? (wy ? "<th>By points</th><th>Random</th>" : "<th>Bonus drew</th><th>Random drew</th>") : "<th>Drew</th>"}<th${wyTip ? ` title="Share of each level that drew. Above the split it's who drew by points, as WGFD reports. Below it, it's the random-draw chance, the same for everyone, since the random draw ignores points (underlined)."` : ""}>${st.drawYear} success</th>${st.noProj ? "" : `<th>${N} est.</th>`}<th class="l">Share drawn</th></tr></thead><tbody>${rows}</tbody></table>
       <div class="legend">${legend}</div>`)}
       ${st.noProj ? levelHistHtml(st, sp, h, p) + regSpecHtml(st, sp, h) : ""}
     </div>
