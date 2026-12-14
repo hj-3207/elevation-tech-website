@@ -639,6 +639,12 @@ Four reviewers again. Core numbers: 4,833 hunt-pool-years and 15,165 rows vs the
   - **F (skipped):** "(or apply in the draw)" on the General badge.
   - **G (done):** in `sortVal`, `case "rnd"` treats "everyone drew by points" (random licenses with nobody left for them) as 100%, like "all drew", so a "50% or better" filter keeps those hunts.
 
+## Sixth review (2026-12-13)
+
+- **Checked:** WGFD's 2026 demand reports against the page line by line for E-016-1 (nonresident points and random) and M-001-1 (resident points): every level, applicant count and random license matched. Every pool-year's draws agree with its quota; the ~740 that go over are party applications (WGFD licenses every party member past the quota, whole-point parties included).
+- **Fixed:** with trend columns on, desktop showed both tag-split lines ("2 random" and "6 by points · 2 random"): `.small` (later in the CSS) overrode `.tl-m{display:none}`. Now `.small.tl-m{display:none}`.
+- **Declined by the owner:** hiding the empty "guaranteed at"/"split group" columns (and the year-by-year table's) in no-points pools. Blank columns are fine; keep the same columns in every pool.
+
 ## Backlog / ideas (owner agreed to "later")
 
 - **Owner to look up by hand (2026-12-06): Wyoming deer 130-1 and 141-1.** WGFD's 2025–26 draw reports call them "ANTLERED MULE DEER F…" (2022–23: "…MULE DEER O…"), while the 2026 season chapter (p14) says "Antlered mule deer or any white-tailed deer", which the page follows. If the license is really "four (4) points or more", it changed in kind and should get a "Changed" note.
