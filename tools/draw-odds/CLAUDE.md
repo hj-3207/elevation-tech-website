@@ -645,6 +645,34 @@ Four reviewers again. Core numbers: 4,833 hunt-pool-years and 15,165 rows vs the
 - **Fixed:** with trend columns on, desktop showed both tag-split lines ("2 random" and "6 by points · 2 random"): `.small` (later in the CSS) overrode `.tl-m{display:none}`. Now `.small.tl-m{display:none}`.
 - **Declined by the owner:** hiding the empty "guaranteed at"/"split group" columns (and the year-by-year table's) in no-points pools. Blank columns are fine; keep the same columns in every pool.
 
+## Idaho (in progress, started 2026-12-13)
+
+The owner's decisions (2026-12-13):
+- **Species:** deer, elk, pronghorn, moose, bighorn sheep, mountain goat, bear, turkey.
+- **Hunts:** antlered and either-sex only. No antlerless, youth-only or outfitter-allocated hunts.
+- **Pools:** Resident / Nonresident. **Results only**, no projection (`noProj`).
+- Under construction (`"building": true`) until the owner has reviewed it.
+
+**Build:** `python -P tools/draw-odds/build_idaho.py` downloads what's missing; `--assemble` writes `data/draw-odds/id-2026.json` and a local preview. `build_utah.py` then builds `draw-odds-idaho.html`. The sources and the typed bear and turkey tables are described in the script. The booklet PDFs are in `OneDrive\Documents\Hunting\DrawOddsData\idaho`, not in the repo.
+
+**Rules** (IDFG 2026 big game booklet p108-110; 2025-26 moose/sheep/goat booklet p39-40):
+- **Draw:** random, no points, 1st and 2nd choice; 2nd choices only get tags the 1st choices left. Then a second drawing without the nonresident cap (not turkey or spring bear, whose leftovers are sold).
+- **Nonresident cap:** 10% of a hunt's tags for big game, and at most 1 in hunts of **19 or fewer**. Moose, sheep and goat: 10% per species, and at most 1 in hunts of **10 or fewer**. Turkey: 10%.
+- **Unlimited hunts:** the hunt list gives 99999/999999 permits, which matched the booklet's 21 exactly (20 are on the page). `PermitAvailable` is only the tags drawn. `FIRST_ONLY` and `NR_LIMIT` in the build are typed from the booklet; **recheck both each year**.
+- **Waiting period:** one year after drawing a limited antlered-only deer or elk hunt, or any limited pronghorn hunt; two years for moose, sheep and goat (goat: if not filled).
+- **2nd-choice applicants** include hunters who had already drawn their 1st choice (elk 2142: 136 applied, 140 tags, 85 drew), so the page says "at least x%" or "tags to spare", not a plain percentage.
+
+**Page:** `st.noPoints` hides the hunters panel and the guaranteed, split, creep and "vs past" columns, and swaps in Idaho's draw-step table, year-by-year table, notes and phone card layout (`table.nopts`).
+
+**History:** hunt numbers move between areas, so `match_history` matches on area, kind, weapon and opening day. Earlier turkey hunts need the same number and area. Bear has no success rate (IDFG gives harvest but not hunters) and turkey's harvest table stops at 2021.
+
+**Checked 2026-12-16:**
+- Applicants and tags against a fresh download from IDFG: 1,755 hunt-years, 0 wrong.
+- Tag counts of all 205 limited deer, elk and pronghorn hunts against the hunt list: 0 different.
+- Harvest for all 365 hunts that have it: counts all match. IDFG's own success % disagrees with its counts for moose 3059 and 3060; the page works from the counts.
+- All 8 species in both pools at 1,400 and 500 px: no errors or sideways scroll. Utah, Colorado and Wyoming render the same text as before.
+- Not rechecked: moose, sheep and goat season dates, and the bear and turkey tables typed from the booklets.
+
 ## Backlog / ideas (owner agreed to "later")
 
 - **Owner to look up by hand (2026-12-06): Wyoming deer 130-1 and 141-1.** WGFD's 2025–26 draw reports call them "ANTLERED MULE DEER F…" (2022–23: "…MULE DEER O…"), while the 2026 season chapter (p14) says "Antlered mule deer or any white-tailed deer", which the page follows. If the license is really "four (4) points or more", it changed in kind and should get a "Changed" note.
