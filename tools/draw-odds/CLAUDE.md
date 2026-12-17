@@ -671,7 +671,21 @@ The owner's decisions (2026-12-13):
 - Tag counts of all 205 limited deer, elk and pronghorn hunts against the hunt list: 0 different.
 - Harvest for all 365 hunts that have it: counts all match. IDFG's own success % disagrees with its counts for moose 3059 and 3060; the page works from the counts.
 - All 8 species in both pools at 1,400 and 500 px: no errors or sideways scroll. Utah, Colorado and Wyoming render the same text as before.
-- Not rechecked: moose, sheep and goat season dates, and the bear and turkey tables typed from the booklets.
+
+### First review and fixes (2026-12-16, after the first push, 927a87f)
+
+**Checked:** every hunt's dates, tags, area, weapon and sex against tables read separately from the booklets (moose, sheep, goat, bear and turkey included; spring 2026 bear against the 2025 booklet p74). All 8,796 numbers shown on the rendered page (tags, applicants, odds, tag change, harvest, year by year, 2nd choice, second drawing) recomputed from IDFG's raw files.
+
+**Fixed:**
+- **Mixed windows:** deer 1056 and 1060 are archery-only, then any weapon; they were filed under Archery. Windows now carry their own label, and the hunt goes under the widest weapon.
+- **Elk 2145** was missing: either sex in November, antlerless in December. One antlered or either-sex window is enough to be shown.
+- **History** no longer matches outfitter or youth hunts (deer 1008 in 2022, deer 1059 in 2022-23) or an opening day more than 23 days off (elk 2139 in 2022).
+- **Notes added:** "Whitetail only" (6 deer hunts), "Limited access", and the hound permit on bear 8001.
+- **Areas:** the draw odds call deer 1074 "41-2", turkey 9007 "54" and 9008 "60-2"; the booklet's names are shown (`BOOK_AREA`). Matching still uses the odds names.
+- **Weapon buttons** for short-range weapons and archery or muzzleloader.
+- **Harvest %** was rounded twice (49 of 58 showed 85%, not 84%).
+
+**Known gaps:** booklet notes on the motorized rule, disease testing and short-range-only corners aren't shown (the page says so). Hunts that changed from either sex to antlered or bucks start fresh. Turkey history is thin, since hunts were renumbered and older season details aren't loaded. `ACCESS`, `BOOK_AREA`, `FIRST_ONLY`, `NR_LIMIT` and `BEAR_TURKEY` are typed; recheck them each year.
 
 ## Backlog / ideas (owner agreed to "later")
 

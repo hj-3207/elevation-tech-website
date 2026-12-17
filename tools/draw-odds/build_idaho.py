@@ -65,13 +65,13 @@ BG_URL = "https://idfg.idaho.gov/sites/default/files/seasons-rules-big-game-2026
 UP_URL = "https://idfg.idaho.gov/sites/default/files/seasons-rules-upland-game-2026-2027.pdf"
 
 # Bear and turkey controlled hunts of the 2026 draws, typed from IDFG's booklets (the hunt list has
-# neither): Big Game 2026 Seasons & Rules p72 (bear; spring 2026 hunts as the 2027 listing, which
-# keeps the same areas, tags and dates) and Upland Game, Turkey & Furbearer 2026 & 2027 p24-25.
+# neither): Big Game 2026 Seasons & Rules p72 (bear; the spring 2026 hunts are in the
+# 2025 booklet p74, the same areas, tags and dates as the 2027 listing) and Upland Game, Turkey & Furbearer 2026 & 2027 p24-25.
 # Youth-only hunts (bear 8504, turkey 9001, 9002, 9011, 9012) are left out, like everywhere else.
 # number: (season name, kind, [(open, close)] as MM-DD, notes)
 BEAR_TURKEY = {
     "bear": {
-        8001: ("Spring", "Spring bear", [("04-01", "05-22")], ["Bait prohibited"]),
+        8001: ("Spring", "Spring bear", [("04-01", "05-22")], ["Bait prohibited", "Hound-hunter permit to use dogs"]),
         8002: ("Spring", "Spring bear", [("04-01", "05-22")], ["Bait prohibited", "Dogs prohibited"]),
         8501: ("Fall", "Fall bear", [("09-15", "10-09")], ["Bait prohibited", "Hound-hunter permit to use dogs",
                                                            "Grizzly bears may be encountered"]),
@@ -97,7 +97,7 @@ BEAR_TURKEY = {
 }
 # Hunt-list season kinds kept (the owner's call, 2026-12-13: antlered and either-sex hunts only;
 # no antlerless, extra antlerless, youth-only or outfitter-allocated hunts).
-KEEP_SEASONS = {"Antlered", "Either Sex", "Archery", "Muzzleloader", "Short Range", "Extra Antlered", "Ram"}
+KEEP_SEASONS = {"Antlered", "Either Sex", "Archery", "Muzzleloader", "Short Range", "Short-Range", "Extra Antlered", "Ram"}
 DROP_ORNAMENTS = {"Antlerless", "Doe or Fawn"}
 # Unlimited hunts: the hunt list gives 99999 or 999999 permits (the 21 in 2026 match the booklet's
 # exactly). The odds data's "PermitAvailable" for them is just the tags drawn. Typed from Big Game
@@ -105,6 +105,16 @@ DROP_ORNAMENTS = {"Antlerless", "Doe or Fawn"}
 UNLIMITED = 99999
 FIRST_ONLY = {1018, 1057, 1082, 4027, 4028, 4029, 4031, 4032, 4034, 4035, 4036, 4037, 4040}
 NR_LIMIT = {1012: 13, 1017: 13, 1018: 51, 1057: 240, 1080: 59}
+# Access warnings in the booklets' notes column (Big Game 2026 p21-65; moose booklet). The other
+# notes there (motorized hunting rule, disease testing, short-range-only corners) aren't carried.
+ACCESS = {1004: "Very limited access because of private property.", 1005: "Very limited access because of private property.",
+          1006: "Very limited access because of few roads and private property.", 1029: "Very limited access.",
+          1069: "Very limited access because of few roads.", 2023: "Very limited access.",
+          2110: "Very limited access because of few roads and private property.",
+          2111: "Access is extremely limited; most elk are on private property.", 2113: "Very limited access.",
+          3069: "Limited access.", 4003: "Limited access.", 4006: "Very limited access; most pronghorn are on private land."}
+# Areas the draw odds name differently from the booklet and hunt list, which agree with each other.
+BOOK_AREA = {1074: "41-1", 9007: "54-1", 9008: "60-1"}
 WTYPE = {"Any Weapon": "Any weapon", "Archery": "Archery", "Muzzleloader": "Muzzleloader",
          "Short-Range Weapons": "Short-range weapons"}
 
@@ -275,13 +285,22 @@ def hunt_meta(key, lists, y, msg=None):
         season = r["season"].replace("Controlled Hunt", "").strip()
         e = out.setdefault(n, {"season": season, "ornament": r["ornament"], "method": r["method"],
                                "area": r["area"], "windows": [], "kept": False,
-                               "permits": r.get("permits")})
+                               "permits": r.get("permits"),
+                               "game": r.get("game"), "by": {}})
         w = (mmdd(r["open"]), mmdd(r["close"]))
         if w not in e["windows"]:
             e["windows"].append(w)
-        e["kept"] = season in KEEP_SEASONS and r["ornament"] not in DROP_ORNAMENTS
+        e["by"][w] = (r["method"], r["ornament"])
+        # One antlered or either-sex window is enough (elk 2145: either sex, then antlerless).
+        if season in KEEP_SEASONS and r["ornament"] not in DROP_ORNAMENTS:
+            e["kept"], e["season"], e["ornament"] = True, season, r["ornament"]
+        # Windows with different weapons (deer 1056: archery, then any weapon): filed under the
+        # widest one; each window's own weapon is labelled (window_label).
+        if r["method"] == "Any Weapon":
+            e["method"] = "Any Weapon"
     for e in out.values():
-        e["windows"].sort()
+        # In season order: a January window comes after December.
+        e["windows"].sort(key=lambda w: day_of_year(w[0]))
     return out
 
 
@@ -320,6 +339,16 @@ def season_class(key, n, m):
     return (kind_label(key, m), m["method"]) if m else None
 
 
+def window_label(m, i, w):
+    """A season window's label: what's different about it when a hunt's windows differ."""
+    by = m.get("by") or {}
+    if len({v[0] for v in by.values()}) > 1:
+        return {"Archery": "Archery only", "Any Weapon": "Any weapon"}.get(by[w][0], by[w][0] + " only")
+    if len({v[1] for v in by.values()}) > 1:
+        return {"Antlerless or Antlered": "Either sex", "Antlerless": "Antlerless only"}.get(by[w][1], by[w][1])
+    return "Season" if len(m["windows"]) == 1 else f"Window {i + 1}"
+
+
 def day_of_year(md):
     mo, d = map(int, md.split("-"))
     # Seasons run from August into the next year: count Jan-Jul after December.
@@ -338,7 +367,7 @@ def match_history(key, n, area, cls, wins, prev_odds, prev_meta, taken):
     where known); else the same area and kind with the closest opening day."""
     r = prev_odds.get(n)
     pm = prev_meta.get(n)
-    if r and n not in taken and (not pm or not cls or season_class(key, n, pm) == cls):
+    if r and n not in taken and (not pm or pm["kept"]) and (not pm or not cls or season_class(key, n, pm) == cls):
         pa = norm_area(r["CHuntArea"])
         # The same number may keep its hunt while the area is redrawn: 51 -> 51-1, 19A -> 19A,20A.
         same_area = areas_overlap(pa, area)
@@ -363,9 +392,12 @@ def match_history(key, n, area, cls, wins, prev_odds, prev_meta, taken):
                 continue
             cands.append((0, pn))
             continue
-        if not m or season_class(key, pn, m) != cls:
+        # Never an outfitter or youth hunt; they share areas and dates with the public ones.
+        if not m or not m["kept"] or season_class(key, pn, m) != cls:
             continue
         d = abs(day_of_year(m["windows"][0][0]) - day_of_year(wins[0][0])) if m["windows"] and wins else 99
+        if d > 23:
+            continue                        # another season altogether (elk 2139: October vs November)
         cands.append((d, pn))
     if not cands:
         return None
@@ -401,10 +433,18 @@ def hunt_notes(key, n, m, kind):
         notes.append(["Unlimited", "No limit on tags: an eligible hunter who applies in the first application period draws one"
                       + (f", except that nonresidents are limited to {cap} tags" if cap else "") + "."
                       + (" 1st choice only." if n in FIRST_ONLY else "")])
+    if (m or {}).get("game") == "White-tailed Deer":
+        notes.append(["Whitetail only", "White-tailed deer only, not mule deer."])
+    if len({v[0] for v in (m or {}).get("by", {}).values()}) > 1:
+        notes.append(["Weapon varies", "The weapon depends on the season window: see the season dates."])
+    if len({v[1] for v in (m or {}).get("by", {}).values()}) > 1:
+        notes.append(["Sex varies", "Either sex in one season window, antlerless only in another: see the season dates."])
+    if n in ACCESS:
+        notes.append(["Limited access", ACCESS[n]])
     if "extra tag" in kind:
         notes.append(["Extra tag", "An extra antlered tag, on top of a hunter's regular deer tag. Check IDFG's rules for who may apply."])
     for t in (m or {}).get("notes", []):
-        notes.append(["Note", t])
+        notes.append(["Limited access" if t == "Access is limited" else "Note", t])
     return notes
 
 
@@ -431,8 +471,8 @@ def assemble(year=DRAW_YEAR):
             wins = m["windows"]
             rows, quota = pool_rows(r)
             h = {"code": f"{letter}-{n}", "unit": f"Unit {unit_of(area, key)}", "units": "",
-                 "weapon": f"Area {area} · {kind}", "area": area, "huntNo": n,
-                 "seasons": [[m["season"] if key in BEAR_TURKEY else ("Season" if len(wins) == 1 else f"Window {i + 1}"),
+                 "weapon": f"Area {BOOK_AREA.get(n, area)} · {kind}", "area": BOOK_AREA.get(n, area), "huntNo": n,
+                 "seasons": [[m["season"] if key in BEAR_TURKEY else window_label(m, i, (a, b)),
                               iso(year, a), iso(year, b, a)] for i, (a, b) in enumerate(wins)],
                  "wtype": WTYPE.get(m["method"], m["method"]), "notes": hunt_notes(key, n, m, kind),
                  "map": "", "quota": quota, "rows": rows,
@@ -469,7 +509,7 @@ def assemble(year=DRAW_YEAR):
             if hv and hv["hunters"]:
                 tags = odds[HARVEST_YEAR][hn]["PermitTotal"] if hn in odds[HARVEST_YEAR] else None
                 got = hv["harvest"] or 0           # a blank harvest cell is none taken
-                h["harvest"] = [tags, hv["hunters"], got, round(100 * got / hv["hunters"], 1)]
+                h["harvest"] = [tags, hv["hunters"], got, round(100 * got / hv["hunters"], 4)]  # unrounded: the page rounds once
                 if hv.get("six") is not None and key == "elk":
                     h["harvestSix"] = hv["six"]
                 if hn != n:
