@@ -75,9 +75,9 @@ BEAR_TURKEY = {
         8002: ("Spring", "Spring bear", [("04-01", "05-22")], ["Bait prohibited", "Dogs prohibited"]),
         8501: ("Fall", "Fall bear", [("09-15", "10-09")], ["Bait prohibited", "Hound-hunter permit to use dogs",
                                                            "Grizzly bears may be encountered"]),
-        8502: ("Fall", "Fall bear", [("09-01", "10-31")], ["Dogs prohibited Sep 15-30 and Oct 10-31",
+        8502: ("Fall", "Fall bear", [("09-01", "10-31")], ["Dogs prohibited Sep 15–30 and Oct 10–31",
                                                            "Hound-hunter permit to use dogs"]),
-        8503: ("Fall", "Fall bear", [("09-01", "10-31")], ["Bait prohibited", "Dogs prohibited Sep 15 - Oct 31",
+        8503: ("Fall", "Fall bear", [("09-01", "10-31")], ["Bait prohibited", "Dogs prohibited Sep 15 – Oct 31",
                                                            "Motorized hunting rule applies"]),
     },
     "turkey": {
@@ -243,7 +243,8 @@ def msg_brochure():
     for ln in text.splitlines():
         if "Moose Controlled Hunts" in ln:
             antlerless = "Antlerless" in ln
-        for m in re.finditer(rf"\b([356789]\d{{3}}) (\S+?) (\d+) ({mon} \d+) - ({mon} \d+)", ln):
+        # "Aug 30 -Nov 12" (goat 6005) is printed without one of the spaces.
+        for m in re.finditer(rf"\b([356789]\d{{3}}) (\S+?) (\d+) ({mon} \d+) ?- ?({mon} \d+)", ln):
             n = int(m.group(1))
             # "20A*a": * marks a hunt area that isn't a whole unit, a a wilderness hunt.
             area = norm_area(re.sub(r"\*.*$", "", m.group(2)))
@@ -370,7 +371,9 @@ def match_history(key, n, area, cls, wins, prev_odds, prev_meta, taken):
     if r and n not in taken and (not pm or pm["kept"]) and (not pm or not cls or season_class(key, n, pm) == cls):
         pa = norm_area(r["CHuntArea"])
         # The same number may keep its hunt while the area is redrawn: 51 -> 51-1, 19A -> 19A,20A.
-        same_area = areas_overlap(pa, area)
+        # The odds data can misname an area that the hunt list names right (deer 1085: 29-2 in the
+        # 2025 odds, 29-1 in the 2025 hunt list and booklet, same dates and tags): either will do.
+        same_area = areas_overlap(pa, area) or bool(pm and pm.get("area") and areas_overlap(norm_area(pm["area"]), area))
         # ... but two hunts in one area can swap numbers (sheep 37, 2024 vs 2026): the opening
         # day must still be close where both years' dates are known.
         near = not (pm and pm["windows"] and wins) or \
@@ -420,14 +423,19 @@ def pool_rows(r):
 def hunt_notes(key, n, m, kind):
     notes = []
     if key == "moose":
-        notes.append(["Once in a lifetime", "No one may take more than one antlered moose in Idaho in a lifetime (Super Hunt and"
-                      " leftover tags excepted). Anyone drawn for moose waits two years before applying again. Check IDFG's rules."])
+        # Moose, sheep & goat booklet p39-40: Super Hunt, second-drawing and leftover tags are open
+        # to past harvesters, and the waiting period doesn't apply to them.
+        notes.append(["Once in a lifetime", "No one may take more than one antlered moose in Idaho in a lifetime, and anyone drawn"
+                      " for moose waits two years before applying again. Super Hunt, second-drawing and leftover tags are exempt"
+                      " from both. Check IDFG's rules."])
     elif key == "sheep":
         notes.append(["Once in a lifetime", "No one may take more than one Rocky Mountain and one California bighorn in Idaho in a"
-                      " lifetime. Anyone drawn for either waits two years before applying for sheep again. Check IDFG's rules."])
+                      " lifetime. Anyone drawn for either waits two years before applying for sheep again. Second-drawing and"
+                      " leftover tags are exempt from both. Check IDFG's rules."])
     elif key == "goat":
         notes.append(["Once in a lifetime", "No one who has taken a mountain goat in Idaho since 1977 may apply for one again, and"
-                      " anyone drawn who doesn't fill the tag waits two years. Check IDFG's rules."])
+                      " anyone drawn who doesn't fill the tag waits two years. Second-drawing and leftover tags are exempt from"
+                      " both. Check IDFG's rules."])
     if (m or {}).get("permits") and m["permits"] >= UNLIMITED:
         cap = NR_LIMIT.get(n)
         notes.append(["Unlimited", "No limit on tags: an eligible hunter who applies in the first application period draws one"

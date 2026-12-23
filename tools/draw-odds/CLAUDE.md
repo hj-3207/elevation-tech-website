@@ -685,6 +685,18 @@ The owner's decisions (2026-12-13):
 - **Weapon buttons** for short-range weapons and archery or muzzleloader.
 - **Harvest %** was rounded twice (49 of 58 showed 85%, not 84%).
 
+### Second review and fixes (2026-12-23)
+
+**Checked:** headless Chrome (driven over the DevTools protocol; headless Edge wrote no output that day) rendered all 8 species × both pools at 1,400 px (trend columns on and off) and 500 px with every hunt open: no JS errors, no sideways scroll, no NaN/undefined/mojibake. Every number in the rows, draw-step tables, year-by-year tables, tags lines and harvest (19,698 values) recomputed from the raw IDFG files: 0 wrong. IDFG's 2026 odds re-downloaded: unchanged. Every hunt in the odds files that isn't shown is antlerless, doe/fawn, youth-only or extra antlerless.
+
+**Fixed:**
+- **Nonresident view lists every hunt:** Idaho has no per-pool quota, so a hunt no nonresident applied for is still open to them (`st.noPoints` in the row filter).
+- **"No one applied" vs "all missed":** a pool with 0 tags but applicants (deer 1016 nonresidents, 0 of 21; moose 3008 and 3059 residents, whose single tag went to a nonresident) shows 0% and "0 for N", sorts and filters as 0, and its 2026 year-by-year row shows the numbers. "No resident/nonresident applied" only when nobody did.
+- **Deer 1085:** IDFG's 2025 odds call its area 29-2; the 2025 hunt list and booklet say 29-1 (same dates and 63 tags). `match_history` now also accepts the hunt list's area for a same-number match, which brings back its 2025 year and harvest. Nothing else changed.
+- **Goat 6005 (27-2) was missing:** the booklet prints "Aug 30 -Nov 12"; the brochure pattern now allows a missing space around the dash. Nothing else changed.
+- **Moose, sheep and goat rules** (booklet p39-40): second-drawing and leftover tags (and Super Hunt for moose) are exempt from both the lifetime rule and the two-year wait; the hunt notes and the notes section now say so.
+- Smaller: the year-by-year "*" also marks rows where nobody in the pool applied; bear and turkey say why there's no success rate; "1 permit"; Idaho's trend button tooltip drops point creep; dash style in the bear dog notes.
+
 **Known gaps:** booklet notes on the motorized rule, disease testing and short-range-only corners aren't shown (the page says so). Hunts that changed from either sex to antlered or bucks start fresh. Turkey history is thin, since hunts were renumbered and older season details aren't loaded. `ACCESS`, `BOOK_AREA`, `FIRST_ONLY`, `NR_LIMIT` and `BEAR_TURKEY` are typed; recheck them each year.
 
 ## Backlog / ideas (owner agreed to "later")

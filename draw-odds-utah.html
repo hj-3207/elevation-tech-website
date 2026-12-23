@@ -1398,6 +1398,9 @@ function lastRandom(a){
   return {tags: a.randTags, pool, chance: pool > 0 ? Math.min(1, a.randTags / pool) : null};
 }
 function rndCell(a){
+  // Idaho: a pool's tags are what it drew, so 0 tags means either nobody applied or all missed.
+  if (a.noTags && curState().noPoints) return a.apps ? `<span class="big">${pct(0)}</span><span class="small">0 for ${fmt(a.apps)}</span>`
+    : `<span class="na">—</span><span class="small">no ${resAdj()} applied</span>`;
   if (a.noTags) return noTagsCell();
   if (a.noFirst) return `<span class="na">no 1st choice</span>`;
   const r = lastRandom(a);
@@ -1521,7 +1524,7 @@ function colVal(h, a, key, p){
     case "psplit": return a.model && !a.model.randomOnly && !a.model.all ? a.model.split : null;
     // "Everyone drew by points" (random licenses, nobody left for them) sorts and filters as 100%,
     // like "all drew", so a "50% or better" filter keeps the surest hunts (the owner's call, 2026-12-13).
-    case "rnd": { const r = lastRandom(a); return !r ? null : r.chance != null ? r.chance * 100 : 100; }
+    case "rnd": { const r = lastRandom(a); return !r ? (curState().noPoints && a.noTags && a.apps ? 0 : null) : r.chance != null ? r.chance * 100 : 100; }
     // Points to spare over this year's guaranteed level (negative: short by that many).
     case "past": return p == null || a.noTags || a.guarPts == null ? null : p - a.guarPts;
   }
@@ -1625,7 +1628,8 @@ function render(){
   const q = ui.q.trim().toLowerCase();
 
   const all = sp.hunts.map(h => ({h, a: analyze(h, curRes(), sp.system)}))
-    .filter(({a}) => a.tags > 0 || a.apps > 0 || a.next[0] > 0);
+    // Idaho has no per-pool quotas: a hunt no nonresident applied for is still open to them.
+    .filter(({a}) => st.noPoints || a.tags > 0 || a.apps > 0 || a.next[0] > 0);
   renderPRange(all, N);
   let list = all
     .filter(({h}) => !ui.wtypes.size || ui.wtypes.has(h.wtype))
@@ -1668,7 +1672,7 @@ function render(){
     (sp.pooled ? `<span class="d-only">Residents and nonresidents draw together</span>` : "") +
     (p == null ? `<span class="d-only">Enter ${esc(prof.name)}'s ${esc(plainName(sp))} points above to ${st.noProj ? "mark them in each hunt's tables" : "see odds"}.</span>` : noPtsPool(sp) ? `<span class="d-only">Everyone has the same chance.</span>` : `<span class="d-only">${esc(prof.name)}: <b>${p}</b> pt${p === 1 ? "" : "s"}${standing(sp, curRes(), p) && p > 0 ? `, <span title="${esc(standText(sp, curRes(), p))}">${esc(standText(sp, curRes(), p, true))} statewide</span>` : ""}</span>`) +
     `<span class="grp-acts">` +
-    `<button type="button" class="link-btn trends-btn${ui.showTrends ? " on" : ""}" data-trends aria-pressed="${ui.showTrends}" title="Tag change${st.noProj ? " and point creep" : `, point creep and ${st.drawYear} vs projected`}">${ui.showTrends ? "Hide" : "Show"} trend columns</button>` +
+    `<button type="button" class="link-btn trends-btn${ui.showTrends ? " on" : ""}" data-trends aria-pressed="${ui.showTrends}" title="Tag change${st.noPoints ? "" : st.noProj ? " and point creep" : `, point creep and ${st.drawYear} vs projected`}">${ui.showTrends ? "Hide" : "Show"} trend columns</button>` +
     (grouped && list.length ?`<button type="button" class="link-btn" data-groups="collapse">Collapse all</button><button type="button" class="link-btn" data-groups="expand">Expand all</button>` : "") +
     `<button type="button" class="link-btn copy-link" data-copylink title="Copies a link to this exact view (species, filters, open hunts). Hunters and points aren't included.">Copy link</button></span>`;
   renderFilterBar(cols);
@@ -2023,12 +2027,13 @@ function detailHtml(st, sp, h, a, p, ncol){
       <dt>Hunt #</dt><dd><span class="code">${esc(h.huntNo ? String(h.huntNo) : h.code)}</span>${h.map ? ` · <a href="${esc(h.map)}" target="_blank" rel="noopener">Boundary map</a>` : ""}</dd>
       <dt>${st.drawYear} season${(h.seasons||[]).length > 1 ? "s" : ""}</dt><dd>${seasons || "—"}</dd>
       <dt>Tags</dt><dd>${tagLine}</dd>
-      <dt>${hasHarvest(sp) ? esc(harvYear(sp)) + " harvest" : "Harvest"}</dt><dd>${!hasHarvest(sp) ? `CPW's ${esc(sp.short.toLowerCase())} harvest report gives harvest by unit but not how many hunted, so there's no success rate.`
+      <dt>${hasHarvest(sp) ? esc(harvYear(sp)) + " harvest" : "Harvest"}</dt><dd>${!hasHarvest(sp) ? (st.state === "ID" ? (sp.key === "bear" ? `IDFG reports bear harvest but not how many hunted each controlled hunt, so there's no success rate.` : `IDFG's controlled turkey harvest figures stop at the 2021 season, so there's no recent success rate.`)
+        : `CPW's ${esc(sp.short.toLowerCase())} harvest report gives harvest by unit but not how many hunted, so there's no success rate.`)
         : st.state === "WY" ? wyHarvestText(sp, h)
         : !hv ? (sp.harvestByUnit || st.state === "CO" ? "No harvest figure for these units and this season" : "No harvest record for this hunt #")
         : sp.harvestByUnit ? `${hv[3].toFixed(0)}% · ${fmt(hv[2])} harvested by ${fmt(hv[1])} hunter${hv[1] === 1 ? "" : "s"} <span class="na">(CPW's ${esc(harvYear(sp))} harvest survey for unit${/,/.test(h.units || "") ? "s" : ""} ${esc(h.units || h.unit)}, ${sp.harvestAllSeasons ? "all seasons" : "this season"}, all license types combined)</span>`
         : hv[1] == null ? `${hv[3].toFixed(0)}% of permits filled · ${fmt(hv[2])} harvested on ${fmt(hv[0])} permits`
-        : `${hv[3].toFixed(1)}% · ${fmt(hv[2])} harvested by ${fmt(hv[1])} hunter${hv[1] === 1 ? "" : "s"} afield (${fmt(hv[0])} permits)`}</dd>
+        : `${hv[3].toFixed(1)}% · ${fmt(hv[2])} harvested by ${fmt(hv[1])} hunter${hv[1] === 1 ? "" : "s"} afield (${fmt(hv[0])} permit${hv[0] === 1 ? "" : "s"})`}</dd>
       ${st.noProj ? "" : `<dt>${N} projection</dt><dd>${projText(a, st)}</dd>`}
       ${st.noProj && lastRandom(a) && lastRandom(a).chance != null ? `<dt>${st.drawYear} random draw</dt><dd>${randLine(sp, a)}</dd>` : ""}
     </dl>${promoHtml(sp, a, p)}</div>
@@ -2066,7 +2071,8 @@ function trendHtml(st, sp, h, a){
     // Wyoming: the year's quota; no license for this pool that year says so instead of "0".
     if (withQ){
       const q = e.q && e.q[res];
-      if (!q || !q[0]) return {y, none: true};
+      // Idaho: a pool's "tags" are what it drew, so applicants who all missed are a 0, not "no tags".
+      if (!q || !q[0]) return st.noPoints && x.apps ? {y, tags: 0, apps: x.apps} : {y, none: true};
       return {y, tags: q[0], apps: x.apps, guar: x.apps ? x.guarPts : 0, split: x.split, leftover: x.leftover, shared: e.shared};
     }
     return {y, tags: x.tags, apps: x.apps, guar: x.guarPts, split: x.split, leftover: x.leftover, shared: e.shared};
@@ -2075,7 +2081,7 @@ function trendHtml(st, sp, h, a){
   const outRow = (y, o) => ({y, tags: null, apps: null, guar: o ? o.guar : null, split: o && o.split, out: true});
   const rows = years.map(y => h.hist[y].out ? outRow(y, h.hist[y].out[curRes()]) : yearRow(y));
   // No 1st-choice applicants: the tags still went (to 2nd+ choices), and 0 points would have drawn.
-  rows.push(withQ && a.noTags ? {y: String(st.drawYear), none: true}
+  rows.push(withQ && a.noTags && !(st.noPoints && a.apps) ? {y: String(st.drawYear), none: true}
     : {y: String(st.drawYear), tags: a.noFirst || withQ ? a.tags : a.drew, apps: a.apps, guar: a.guarPts, split: a.split, leftover: a.leftover});
   const cell = (r, prev, key) => {
     const v = r[key]; if (v == null) return "—";
@@ -2085,8 +2091,9 @@ function trendHtml(st, sp, h, a){
   const m = a.model;
   if (st.noPoints){
     // Idaho: no points, so each year's 1st-choice odds instead of guaranteed and split.
-    const body = rows.map((r, i) => r.none ? `<tr><td>${r.y}</td><td colspan="3" class="na">no ${resAdj()} tags that year</td></tr>` :
-      `<tr><td>${r.y}${h.hist[r.y] && h.hist[r.y].no && h.hist[r.y].no !== h.huntNo ? `<span class="na" title="${esc(`Hunt ${h.hist[r.y].no} that year`)}">*</span>` : ""}</td><td>${cell(r, rows[i-1], "tags")}</td><td>${cell(r, rows[i-1], "apps")}</td><td>${r.apps ? pct(Math.min(1, r.tags / r.apps)) : "—"}</td></tr>`).join("");
+    const yr = r => `${r.y}${h.hist[r.y] && h.hist[r.y].no && h.hist[r.y].no !== h.huntNo ? `<span class="na" title="${esc(`Hunt ${h.hist[r.y].no} that year`)}">*</span>` : ""}`;
+    const body = rows.map((r, i) => r.none ? `<tr><td>${yr(r)}</td><td colspan="3" class="na">no ${resAdj()} applied</td></tr>` :
+      `<tr><td>${yr(r)}</td><td>${cell(r, rows[i-1], "tags")}</td><td>${cell(r, rows[i-1], "apps")}</td><td>${r.apps ? pct(Math.min(1, r.tags / r.apps)) : "—"}</td></tr>`).join("");
     const renum = rows.filter(r => h.hist[r.y] && h.hist[r.y].no && h.hist[r.y].no !== h.huntNo);
     return dsec("yby", `Year by year (${resWho()})`,
       `<table class="pts trend"><thead><tr><th>Draw</th><th>Tags</th><th>1st choices</th><th>Odds</th></tr></thead><tbody>${body}</tbody></table>` +
@@ -2292,9 +2299,9 @@ function renderExplain(st, sp){
   }
   // Idaho (st.noPoints): a random draw with no points, results only. Its own list replaces the rest.
   if (st.noPoints){
-    const once = {moose: `Antlered moose is once in a lifetime in Idaho (a Super Hunt or Super Hunt Combo moose aside), and anyone who draws a moose tag waits two years to apply again.`,
-      sheep: `Each bighorn subspecies is once in a lifetime: one Rocky Mountain and one California ram. You can apply for only one of them a year, and anyone who draws waits two years.`,
-      goat: `Anyone who has taken a mountain goat in Idaho since 1977 can't apply again. Drawing and not filling the tag means a two-year wait.`}[sp.key];
+    const once = {moose: `Antlered moose is once in a lifetime in Idaho, and anyone who draws a moose tag waits two years to apply again. Super Hunt tags and tags from the second drawing or the leftover sale are exempt from both.`,
+      sheep: `Each bighorn subspecies is once in a lifetime: one Rocky Mountain and one California ram. You can apply for only one of them a year, and anyone who draws waits two years. Tags from the second drawing or the leftover sale are exempt from both.`,
+      goat: `Anyone who has taken a mountain goat in Idaho since 1977 can't apply again. Drawing and not filling the tag means a two-year wait. Tags from the second drawing or the leftover sale are exempt from both.`}[sp.key];
     items.length = 0;
     items.push(
       [`${D} tags`, `Tags drawn by 1st-choice ${resWho()} in the ${D} controlled hunt draw, from IDFG's draw odds. Idaho has no separate resident and nonresident quotas. ${sp.key === "turkey" ? `Nonresidents may get at most 10% of the tags.` : ["moose", "sheep", "goat"].includes(sp.key) ? `Nonresidents may get at most 10% of a species' tags, and at most 1 tag in a hunt with 10 or fewer.` : `Nonresidents may get at most 10% of a hunt's tags, and at most 1 tag in a hunt with 19 or fewer; unlimited hunts are exempt, though some have their own nonresident limit.`} So each pool shows the tags it actually drew, and the hunt detail gives the hunt's total.`],
