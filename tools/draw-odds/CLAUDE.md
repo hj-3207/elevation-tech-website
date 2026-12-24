@@ -699,6 +699,45 @@ The owner's decisions (2026-12-13):
 
 **Known gaps:** booklet notes on the motorized rule, disease testing and short-range-only corners aren't shown (the page says so). Hunts that changed from either sex to antlered or bucks start fresh. Turkey history is thin, since hunts were renumbered and older season details aren't loaded. `ACCESS`, `BOOK_AREA`, `FIRST_ONLY`, `NR_LIMIT` and `BEAR_TURKEY` are typed; recheck them each year.
 
+## Nevada (built 2026-12-23, under construction until the owner reviews it)
+
+The owner's decisions (2026-12-23):
+- **Start now on the 2025 draw** (NDOW's 2026 results by bonus point aren't published yet; the 2025 ones went up 2026-01-05). Show 2026 quotas and season dates. Switch to 2026 when NDOW posts it (expected January 2027). Under construction (`"building": true`) until the owner has reviewed it.
+- **Species:** mule deer, elk, pronghorn, bighorn sheep (desert, California, Rocky Mountain), mountain goat, moose, black bear.
+- **Hunts:** antlered and rams only: buck deer, bull elk, pronghorn horns longer than ears, rams, goat, bear, moose. No antlerless, ewe, spike, junior, depredation, management/1-horn ram, PIW, Silver State, Dream, Heritage, landowner or guided-nonresident hunts.
+- **Pools:** Resident / Nonresident (separate quotas).
+- **Forecast odds at each hunter's points** (not results only), backtested on 2022-2025 before it's shown.
+
+**Rules** (2026 NV Big Game guide p10-14, 20; NAC 502.4189):
+- **Draw:** a pure weighted lottery, no tags reserved by points: b² + 1 draw numbers, only the lowest counts. No guaranteed level.
+- **Choices:** up to 5. Each draw number runs through that applicant's 1st-5th choices before the next number (2025 Res bull elk 061/071 late: 382 1st choices for 18 tags, yet 7 tags went to 2nd choices).
+- **Waiting periods:** ram 10 seasons, bull elk 7, pronghorn horns-longer 3, goat 10, moose once in a lifetime, bear 5 if harvested; deer none.
+
+**Sources** (ndow.org is WordPress; `wp-json/wp/v2/media?search=<text>` finds uploads):
+- Bonus Point and Application Choice Trends PDFs (https://www.ndow.org/blog/bonus-point-data/), 2022-2025: per hunt (class + residency + weapon + unit group + season, no hunt numbers), successful and applicants by point level and choice 1-5. Blank cells are omitted in the text, so columns go by x-position.
+- Nevada Big Game Hunt Data xlsx per year: quota, tags, unique apps, hunters afield, success.
+- Quotas: CR 26-11 (2026, with 2026-27 seasons and hunt numbers). Seasons: CR 25-07 (+ amendment 1). Harvest: the 2025 hunt data xlsx and Harvest by Unit Group PDFs.
+- Bear: CR 26-12 (its own regulation; hunt 6151 R / 6251 N, 38 / 4 tags, Sept 15 - Dec 1). Typed into `BEAR_2026` in the build; recheck each year.
+- NDOW also posts a list of winners' names. It's personal data: never download or use it.
+
+**Build** (`tools/draw-odds/build_nevada.py`; PDFs and xlsx cached in `OneDrive\Documents\Hunting\DrawOddsData\nevada`, parsed caches in `data/draw-odds/raw/nevada_bp_<year>.json`):
+```
+python -P tools/draw-odds/build_nevada.py              # download + parse the bonus point PDFs
+python -P tools/draw-odds/build_nevada.py --assemble   # data/draw-odds/nv-2025.json + local preview
+python -P tools/draw-odds/build_utah.py                # builds draw-odds-nevada.html with the other states
+```
+- **Checks built in:** each parsed hunt's point rows add up to its Total row (0 problems 2022-2025); the PDFs match the hunt data xlsx on applicants (0 differences 2023-2025; 2022's xlsx "Apps" is a different measure). xlsx quotas differ on 67 hunts because tags were added after the draw; the PDF quota is used.
+- **Page hunts = the 2026 quota rows** (R and N rows of the same species, weapon, units, portion and season make one hunt), each matched to its 2025 hunt, then 2025 to 2024 to 2023 to 2022 (`match_all`: same unit set and dates within 25 days first, then a looser pass). 371 hunts; 5 new in 2026.
+- **Split hunts:** a 2025 hunt split into several 2026 seasons (pronghorn 141, 143, 151-156 ALW: 300 resident tags Aug 22 - Sep 7 became two seasons of 169) gives its 2025 results to every piece, badge "Split in 2026", and `h.share` (tags share) divides its applicants in the forecast.
+- **Unit labels** are rebuilt from the unit set when they're plain numbers (`unit_label`), so R and N tables that space or order them differently group as one unit.
+- **Season years:** CR 26-11 covers the 2026-27 seasons; a season opening January-June is in 2027.
+
+**Page (`st.lottery`):** columns are Hunt · 2026 tags · 2025 applicants (1st choice) · 2025 1st-choice draw rate · 2025 harvest · [Tag change] · <Name>'s 2026 odds. Guaranteed, split, point creep, vs projected and projected columns are hidden (`LOTTERY_HIDE`): no level is ever sure. Data per pool: `rows` = 1st-choice `[points, applicants, drew, 0]`; `quota = [2025 quota, 0, 1st-choice winners]`; `next = [2026 quota, 0, expected 1st-choice tags]`; `choices` = the 2025 totals by choice 1-5. `RAND.nv` weight p² + 1 (non-linear). Badges: 10-year wait (rams, goat), Once in a lifetime (moose), Split in 2026, New in 2026, Weapon limits (deer 203), footnote notes.
+
+**Forecast (chosen 2026-12-23 by backtest):** roll forward like Utah (2025 winners out, everyone else +1 point, the same new 0-point applicants), 1st-choice tags = 2025's 1st-choice winners scaled by the quota change (species' average share where 2025's 1st choices drew none), then solve P = 1 − e^(−(p²+1)·t). Weight fit on 2023-2025 1st-choice winners: p²+1 log-likelihood −18,760 vs p+1 −19,625, p³+1 −19,794, flat −22,560. Among forecast methods (same competition × quota ratio, roll forward, 2-year mean), roll forward had the lowest draw-rate error and least bias. `backtest()` runs on every build and the page shows it: at point levels with a real chance (10%+), 2023-2025, the forecast missed by 8.9 percentage points on average vs 13.7 for last year's rate at the same points (73% vs 58% within 10 points; better in every species with data). Verified: the page's odds match an independent Python solve on all 1,306 rendered cells; every hunt's 2025 rows equal a row set in NDOW's 2025 report.
+
+**After NDOW posts the 2026 bonus point data (~January 2027):** set `YEARS = range(2023, 2027)`, `DRAW_YEAR = 2026`, `DRAW_YEAR_NEXT = 2027`, add the 2027 quota regulation (`QUOTA_2026` → next year's CR) and bear regulation, rerun download, parse and assemble. Delete the old `nv-2025.json` only after checking the new one.
+
 ## Backlog / ideas (owner agreed to "later")
 
 - **Owner to look up by hand (2026-12-06): Wyoming deer 130-1 and 141-1.** WGFD's 2025–26 draw reports call them "ANTLERED MULE DEER F…" (2022–23: "…MULE DEER O…"), while the 2026 season chapter (p14) says "Antlered mule deer or any white-tailed deer", which the page follows. If the license is really "four (4) points or more", it changed in kind and should get a "Changed" note.
