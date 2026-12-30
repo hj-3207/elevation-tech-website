@@ -977,8 +977,9 @@ const curRes = () => {
 };
 // "Regular-draw" only where this species has a special draw too (not Wyoming sheep or bison).
 const hasSpecial = () => { const sp = curSpecies(); return ((sp && sp.pools) || statePools().map(p => p[0])).includes("S"); };
-const resWho = (r = curRes()) => r === "R" ? "residents" : r === "S" ? "special-draw nonresidents" : hasSpecial() ? "regular-draw nonresidents" : "nonresidents";
-const resAdj = (r = curRes()) => r === "R" ? "resident" : r === "S" ? "special-draw nonresident" : hasSpecial() ? "regular-draw nonresident" : "nonresident";
+// New Mexico (st.est): a third pool, "O", for applicants (residents or nonresidents) with a registered outfitter.
+const resWho = (r = curRes()) => r === "R" ? "residents" : r === "O" ? "outfitter-pool applicants" : r === "S" ? "special-draw nonresidents" : hasSpecial() ? "regular-draw nonresidents" : "nonresidents";
+const resAdj = (r = curRes()) => r === "R" ? "resident" : r === "O" ? "outfitter-pool" : r === "S" ? "special-draw nonresident" : hasSpecial() ? "regular-draw nonresident" : "nonresident";
 // The species as a word in a sentence ("bighorn sheep", not "Bighorn Sheep (rams)" or "Mtn Goat").
 const cap = s => s.replace(/^./, c => c.toUpperCase());
 const plainName = sp =>({goat: "mountain goat", sheep: "bighorn sheep", bison: "bison"}[sp.key] || (sp.short || sp.label).toLowerCase());
@@ -1014,7 +1015,7 @@ const tagYear = st => st.nextTags ? nextYear(st) : st.drawYear;
 function analyze(h, res, system, light){
   const rows = (h.rows[res] || []).filter(r => r[1] > 0).sort((a,b) => b[0]-a[0]);
   const q = h.quota[res] || [0,0,0];
-  const a = {rows, tags:q[0], bonusTags:q[1], randTags:q[2], system};
+  const a = {rows, tags:q[0], bonusTags:q[1], randTags:q[2], system, isNew: !!h.isNew, noChoice: !!h.noChoice};
   a.apps = rows.reduce((s,r) => s + r[1], 0);
   a.drew = rows.reduce((s,r) => s + r[2], 0);
   a.bonusDrew = rows.reduce((s,r) => s + r[3], 0);
@@ -1380,7 +1381,9 @@ function columns(st){
     {key:"mine", label:`${prof.name}'s ${N} odds`, short:`${prof.name}'s odds`, filter:"pct"},
     {key:"rnd", label: st.lottery ? `${D} 1st-choice draw rate` : st.noPoints ? `${D} 1st-choice odds` : `${D} random-draw chance`, short: st.lottery ? `${D} draw rate` : st.noPoints ? `${D} odds` : `${D} random draw`, filter:"pct"},
     {key:"past", label:`${prof.name}'s points vs past draws`, short:`${prof.name} vs past draws`, filter:"num", unit:"pts"},
-  ].filter(c => (ui.showTrends || !TREND_KEYS.includes(c.key)) && (c.key !== "harv" || hasHarvest(curSpecies()))
+    // New Mexico (st.est): the estimated 1st-choice chance in the next draw, per pool.
+    {key:"est", label:`${N} est. 1st-choice odds`, short:`${N} est. odds`, filter:"pct"},
+  ].filter(c => (ui.showTrends || !TREND_KEYS.includes(c.key)) && (c.key !== "harv" || hasHarvest(curSpecies())) && (c.key !== "est" || st.est)
     && !(st.noProj && PROJ_KEYS.includes(c.key)) && (st.noProj || (st.lottery && c.key === "rnd") || !PAST_KEYS.includes(c.key))
     && !(c.key === "past" && noPtsPool()) && !(st.noPoints && NOPTS_KEYS.includes(c.key)) && !(st.lottery && LOTTERY_HIDE.includes(c.key)));
   // Nevada: last year's draw rate sits with last year's applicants.
@@ -1406,11 +1409,17 @@ function lastRandom(a){
   // Nevada: the share of 1st-choice applicants who drew (randTags = tags 1st choices took; 0 where
   // every tag went to 2nd-5th choices, so the rate is 0%).
   if (curState().lottery) return a.noTags || !a.apps ? null : {tags: a.randTags, pool: a.apps, chance: Math.min(1, a.randTags / a.apps)};
+  // New Mexico: 1st choices drawn / 1st-choice applicants (randTags = 1st choices drawn; 0 is a real 0%).
+  if (curState().est) return !a.apps ? null : {tags: a.randTags, pool: a.apps, chance: Math.min(1, a.randTags / a.apps)};
   if (a.noTags || !a.randTags) return null;
   const pool = noPtsPool() ? a.apps : a.apps - a.bonusDrew;
   return {tags: a.randTags, pool, chance: pool > 0 ? Math.min(1, a.randTags / pool) : null};
 }
 function rndCell(a){
+  if (a.isNew) return `<span class="na">new hunt</span><span class="small">no ${curState().drawYear} draw</span>`;
+  // New Mexico's bear and turkey report has no results by choice: every license the pool drew
+  // counts as a 1st choice's, so the rate is at most this.
+  if (curState().est && a.noChoice && a.apps){ const r = lastRandom(a); return `<span class="big" title="NMDOW's bear and turkey report doesn't say which choice drew, so this counts every license the pool drew: the real 1st-choice rate is at most this.">${r.chance > 0 && r.chance < 1 ? "≤" : ""}${pct(r.chance)}</span><span class="small">${fmt(r.tags)} for ${fmt(r.pool)}</span>`; }
   // Idaho: a pool's tags are what it drew, so 0 tags means either nobody applied or all missed.
   if (a.noTags && curState().noPoints) return a.apps ? `<span class="big">${pct(0)}</span><span class="small">0 for ${fmt(a.apps)}</span>`
     : `<span class="na">—</span><span class="small">no ${resAdj()} applied</span>`;
@@ -1541,6 +1550,7 @@ function colVal(h, a, key, p){
     case "rnd": { const r = lastRandom(a); return !r ? (curState().noPoints && a.noTags && a.apps ? 0 : null) : r.chance != null ? r.chance * 100 : 100; }
     // Points to spare over this year's guaranteed level (negative: short by that many).
     case "past": return p == null || a.noTags || a.guarPts == null ? null : p - a.guarPts;
+    case "est": { const e = estOf(h); return e && e[1] != null ? e[1] * 100 : null; }
   }
   return null;
 }
@@ -1606,6 +1616,7 @@ const DRAW_HOW = {
   CO: `<b>How Colorado's draw works:</b> 1st-choice licenses go to the most preference points; on the hardest hunts a few go to a random "hybrid" draw among applicants with 5+ points. Moose, Rocky Mountain bighorn and goat are a weighted random draw once you have 3 points. 2nd–4th choices don't use or cost points.`,
   ID: `<b>How Idaho's draw works:</b> controlled hunts are a random draw with no points. You pick a 1st and a 2nd choice; 2nd choices only get tags the 1st choices left, and unclaimed tags go to a second drawing. Nonresidents are held to about 10% of the tags. A few deer, elk and pronghorn hunts have unlimited tags. Moose, sheep and goat are once in a lifetime, and applying for one rules out most other controlled big game hunts that year.`,
   WY: `<b>How Wyoming's draw works:</b> where points apply (nonresident elk, deer and antelope; moose and sheep), 75% of licenses go to the most preference points and 25% are drawn at random among everyone left, points or not. Points count only for your 1st choice, and drawing it costs them. Moose and sheep take one hunt choice, and drawing a moose or full-price sheep license costs your points. Resident elk, deer and antelope are random only, and so are goat and bison for everyone. Nonresident elk, deer and antelope hunters choose the regular or the pricier special draw.`,
+  NM: `<b>How New Mexico's draw works:</b> a random draw with no points. Each application lists up to three hunts (deer and elk can add a 4th: any hunt with licenses left for the same weapon). Applications are drawn in random order and each one runs down its own choices before the next, so licenses also go to applicants who listed a hunt 2nd or 3rd. By law at least 84% of each hunt's licenses go to residents, 10% to applicants with a registered outfitter (residents or nonresidents) and 6% to nonresidents without one. Hunts on wildlife management areas are residents only.`,
   NV: `<b>How Nevada's draw works:</b> no tags are set aside for top points. Each applicant gets their bonus points squared plus one draw numbers (5 points: 26) and keeps the lowest, and tags go lowest number first, so points raise your odds but never guarantee a tag. Each draw number runs down all five hunt choices before the next applicant's. Residents and nonresidents have separate quotas. Drawing a tag costs that species' points, and most come with a wait before you can apply again: 10 years for rams and goat, 7 for bull elk, 3 for pronghorn, and antlered moose is once in a lifetime.`,
 };
 function render(){
@@ -1615,7 +1626,9 @@ function render(){
   $("#title").innerHTML = `${esc(st.name)} <span>Draw Odds</span>`;
   $("#eyebrow").textContent = sp.label;
   $("#drawHow").innerHTML = DRAW_HOW[st.state] || "";
-  $("#subtitle").innerHTML = st.noProj
+  $("#subtitle").innerHTML = st.est
+    ? `Results from the <b>${st.drawYear} draw</b>${hasHarvest(sp) ? `, harvest from the <b>${harvYear(sp)} season</b>` : ""} and an estimate of your 1st-choice odds in the <b>${N} draw</b>.`
+    : st.noProj
     ? `Results from the <b>${st.drawYear} draw</b>${hasHarvest(sp) ? ` and harvest from the <b>${harvYear(sp)} season</b>` : ""}.`
     : hasHarvest(sp)
     ? `Results from the <b>${st.drawYear} draw</b>, harvest from the <b>${harvYear(sp)} season</b>, and ${st.lottery ? "a forecast of your odds" : "projections"} for the <b>${N} draw</b>.`
@@ -1645,7 +1658,7 @@ function render(){
 
   const all = sp.hunts.map(h => ({h, a: analyze(h, curRes(), sp.system)}))
     // Idaho has no per-pool quotas: a hunt no nonresident applied for is still open to them.
-    .filter(({a}) => st.noPoints || a.tags > 0 || a.apps > 0 || a.next[0] > 0);
+    .filter(({a}) => (st.noPoints && !st.est) || a.tags > 0 || a.apps > 0 || a.next[0] > 0);
   renderPRange(all, N);
   let list = all
     .filter(({h}) => !ui.wtypes.size || ui.wtypes.has(h.wtype))
@@ -1747,7 +1760,9 @@ function rowHtml(st, sp, h, a, p, inGroup){
   else if (sp.rand === "hybrid" && nt[2]) tags += ui.showTrends
     ? `<span class="small" title="${fmt(nt[1])} by points, ${fmt(nt[2])} to the hybrid draw">${fmt(nt[2])} hybrid</span>`
     : `<span class="small">${fmt(nt[1])} by points · ${fmt(nt[2])} hybrid</span>`;
-  if (a.nextLoaded){
+  if (st.est && h.isNew) tags += `<span class="small">new for ${nextYear(st)}</span>`;
+  else if (st.est && h.tbd) tags += `<span class="small" title="Some of the ${nextYear(st)} licenses are still to be posted by NMDOW, so this is ${st.drawYear}'s number split by the statute.">${nextYear(st)} not posted</span>`;
+  else if (a.nextLoaded){
     const diff = nt[0] - a.tags;
     tags += `<span class="small">${st.drawYear}: ${fmt(a.tags)}${diff ? ` <span class="${diff > 0 ? "up" : "down"}">${diff > 0 ? "+" : "−"}${fmt(Math.abs(diff))}</span>` : ""}</span>`;
   }
@@ -1782,7 +1797,7 @@ function rowHtml(st, sp, h, a, p, inGroup){
     + (vol ? `<span class="badge vol" title="${esc(vol)}">1 tag</span>` : "");
   // Colorado codes can be valid in several units (from CPW Chapter W-2), Wyoming licenses in
   // several hunt areas (the season chapter's "25, 27"): list them all.
-  const unitsLine = h.units && h.units !== h.unit.replace(/^Unit /, "") ? `<div class="meta units">${curState().state === "WY" ? "Valid in areas" : "Units"} ${esc(h.units)}</div>` : "";
+  const unitsLine = h.units && h.units !== h.unit.replace(/^Unit /, "") ? `<div class="meta units">${h.place ? esc(h.place) : `${curState().state === "WY" ? "Valid in areas" : "Units"} ${esc(h.units)}`}</div>` : "";
   const name = inGroup
     ? `<div class="unit">${esc(h.weapon)}${badges}</div><div class="meta"><span class="code">${esc(h.code)}</span>${esc(dates)}</div>${unitsLine}`
     : `<div class="unit">${esc(h.unit)}</div><div class="meta">${esc(h.weapon)} · <span class="code">${esc(h.code)}</span></div>${unitsLine}` +
@@ -1795,8 +1810,10 @@ function rowHtml(st, sp, h, a, p, inGroup){
     dtags: trendCell(a.trend, "tags"), creep: noPtsPool(sp) ? `<span class="na">—</span>` : trendCell(a.trend, "pts"), demand: noPtsPool(sp) ? `<span class="na">—</span>` : demandCell(a.trend),
     proj: pGuar, psplit: pSplit, mine,
     rnd: st.noProj || st.lottery ? rndCell(a) : "", past: st.noProj ? pastCell(st, h, a, p) : "",
+    est: st.est ? estCell(st, h) : "",
   };
-  const edge = st.noProj ? pastClass(st, h, a, p) : o == null ? "" : oddsClass(o);
+  const ee = st.est ? estOf(h) : null;
+  const edge = st.est ? (ee && ee[1] != null ? oddsClass(ee[1]) : "") : st.noProj ? pastClass(st, h, a, p) : o == null ? "" : oddsClass(o);
   // Each cell carries its column key (k-*) and a short label: on phones the row
   // becomes a card and shows only some cells, each under its label.
   // data-odds drives the colored left edge on phone cards (p-good / p-mid / p-bad).
@@ -1901,7 +1918,7 @@ const notProjCell = (st, a) => `<span class="na" title="${esc(noFirstText(st, a)
 const noFirstOddsCell = (st, a) => ui.showTrends ? `<span class="na" title="${esc(noFirstText(st, a))}">no 1st choice</span>`
   : `<span class="na" title="${esc(noFirstText(st, a))}">would have drawn</span><span class="small" title="${esc(noFirstText(st, a))}">no 1st choice in ${st.drawYear}</span>`;
 // Wyoming's pool names are long ("regular-draw nonresidents"): the short form keeps the column narrow.
-const noTagsCell = () => `<span class="na">no tags</span>` + (ui.showTrends ? "" : `<span class="small">for ${curState().pools ? {R: "residents", N: hasSpecial() ? "regular draw" : "nonresidents", S: "special draw"}[curRes()] : resWho()}</span>`);
+const noTagsCell = () => `<span class="na">no tags</span>` + (ui.showTrends ? "" : `<span class="small">for ${curState().pools ? {R: "residents", N: hasSpecial() ? "regular draw" : "nonresidents", S: "special draw", O: "outfitter pool"}[curRes()] : resWho()}</span>`);
 const ptsWord = n => n === 1 ? "point" : "points";
 // Colorado: CPW's cut-off says the licenses reached 2nd+ choices or were left over (a.leftover:
 // the choice reached, 0 = "Leftover"), so guaranteed is 0.
@@ -1984,6 +2001,85 @@ function idDrawHtml(st, sp, h, a){
     `<p class="na yby-note">${h.unlimited ? `Unlimited tags: every eligible 1st-choice applicant draws, apart from any nonresident limit in the notes.` : `A random draw: no points, so everyone in a step has the same chance.${s2 ? ` 2nd choices only get tags the 1st choices left, and their count includes hunters who had already drawn their 1st choice.` : ""}`}${s2 || d2 ? ` IDFG reports ${s2 && d2 ? "the 2nd choice and the second drawing" : s2 ? "the 2nd choice" : "the second drawing"} for residents and nonresidents together.` : ""}</p>`);
 }
 
+// ---------- New Mexico (st.est): a random draw, three pools, and a next-year estimate ----------
+// h.est[pool] = [next year's licenses (split by the statute's rule), estimated 1st-choice chance or
+// null, how: "rate" | "nofirst" (no 1st choices last year) | "none" (no licenses) | "new" (no
+// matching hunt last year)]. h.ch[pool] = [1st, 2nd, 3rd applicants, then licenses drawn by 1st,
+// 2nd, 3rd, 4th choice] (choices drawn missing for bear and turkey: h.noChoice).
+const estOf = h => (h.est || {})[curRes()] || null;
+function estCell(st, h){
+  const e = estOf(h);
+  if (!e || e[2] === "new") return `<span class="na">new hunt</span><span class="small">no ${st.drawYear} draw to go on</span>`;
+  if (e[2] === "none") return noTagsCell();
+  if (e[2] === "nofirst") return `<span class="na">—</span><span class="small">no 1st choices in ${st.drawYear}</span>`;
+  return `<span class="pill ${oddsClass(e[1])}">${h.noChoice && e[1] > 0 && e[1] < 1 ? "≤" : ""}${pct(e[1])}</span><span class="small">${fmt(e[0])} tag${e[0] === 1 ? "" : "s"}</span>`;
+}
+// The pool's licenses, by pool, as "84 resident · 6 nonresident · 10 outfitter-pool".
+const nmPools = q => statePools().map(([k]) => `${fmt((q && q[k] ? q[k][0] : 0))} ${resAdj(k)}`).join(" · ");
+function nmTagLine(st, h){
+  const N = nextYear(st), D = st.drawYear;
+  const next = h.lic27 == null && !h.isNew ? `${N}: still to be posted for some hunt areas; using ${D}'s ${fmt(h.lic26)}, split by the statute: ${nmPools(h.next)}`
+    : `${N}: ${fmt(h.lic27 == null ? 0 : h.lic27)} license${h.lic27 === 1 ? "" : "s"} · estimated split: ${nmPools(h.next)}`;
+  return next + `<br>${D}: ${h.isNew ? `no matching hunt` : `${fmt(h.lic26)} license${h.lic26 === 1 ? "" : "s"} · drawn ${nmPools(h.quota)}`}`;
+}
+function estText(st, h){
+  const e = estOf(h), D = st.drawYear, N = nextYear(st), res = curRes(), bt = (st.backtest || {})[res];
+  if (!e || e[2] === "new") return `No ${D} draw to go on: a new or changed hunt under ${N}'s new hunt codes.`;
+  if (e[2] === "none") return `No ${resAdj()} licenses in ${N}${res !== "R" && h.est && h.est.R && h.est.R[0] === h.lic27 ? ": New Mexico residents only" : ""}.`;
+  const q = h.quota[res] || [0, 0, 0], r = (h.rows[res] || [])[0], a1 = r ? r[1] : 0, d1 = q[2];
+  if (e[2] === "nofirst") return `Nobody in the ${resAdj()} pool listed this hunt 1st in ${D}, so there's no rate to go on${q[0] ? `; its ${fmt(q[0])} ${resAdj()} license${q[0] === 1 ? "" : "s"} went to applicants who listed it 2nd or 3rd` : ""}.`;
+  const L27 = h.lic27 == null ? h.lic26 : h.lic27, same = L27 === h.lic26;
+  return `<b>${h.noChoice && e[1] > 0 && e[1] < 1 ? "at most " : ""}${pct(e[1])}</b> for a 1st choice: ${D}'s ${resAdj()} 1st-choice rate, ${fmt(d1)} of ${fmt(a1)} (${pct(Math.min(1, d1 / a1))})` +
+    (same ? `, with the same ${fmt(L27)} license${L27 === 1 ? "" : "s"}` : `, times ${N}'s ${fmt(L27)} licenses over ${D}'s ${fmt(h.lic26)}`) +
+    (e[1] >= 1 ? ", capped at 100%" : "") + `. It assumes the same applicants as in ${D}.` +
+    (bt && bt.est != null ? ` On ${fmt(bt.n)} past ${resAdj()} pools this estimate missed by ${bt.est.toFixed(1)} percentage points on average, so treat it as rough.` : "");
+}
+function nmHarvText(sp, h){
+  const hv = h.harvest, H = harvYear(sp);
+  if (!hasHarvest(sp)) return sp.key === "sheep" ? `NMDOW's bighorn harvest report is by kind of license, not by hunt area, so there's no success rate here.`
+    : sp.key === "turkey" ? `NMDOW's turkey harvest report is by unit, not by draw hunt, so there's no success rate here.`
+    : `NMDOW doesn't report bear harvest by draw hunt, so there's no success rate here.`;
+  if (!hv) return `No ${H} harvest record for this hunt (new for ${curState().nextYear}, or not in NMDOW's ${H} report)`;
+  return `${hv[3].toFixed(0)}% success · about ${fmt(hv[2])} taken${hv[1] != null ? ` by an estimated ${fmt(hv[1])} hunters` : ""} on ${fmt(hv[0])} license${hv[0] === 1 ? "" : "s"} <span class="na">(NMDOW's ${esc(H)}–${esc(String(+H + 1).slice(2))} harvest report${h.harvestNo ? `, hunt ${esc(h.harvestNo)}` : ` under the ${esc(curState().drawYear)} code ${esc(h.code26 || "")}`}; success among hunters who reported, residents and nonresidents together)</span>`;
+}
+// Bighorn sheep: the hunt areas and dates applicants pick from under the one code.
+const nmAreas = h => h.areas.map(x => `${esc(x[0])}: ${x[1] ? `${fmtDate(x[1])} – ${fmtDate(x[2])}` : "dates in the booklet"} · ${x[3] == null ? `<span class="na">licenses to be posted</span>` : `${fmt(x[3])} license${x[3] === 1 ? "" : "s"}`}`).join("<br>");
+function nmDrawHtml(st, sp, h, a){
+  const res = curRes(), D = st.drawYear;
+  if (h.isNew) return dsec("pl", `${D} draw`, `<p class="na">No matching hunt in the ${D} draw: new, split or changed under ${nextYear(st)}'s new hunt codes, so there are no draw results to show.</p>`);
+  const c = (h.ch || {})[res] || [0, 0, 0], q = h.quota[res] || [0, 0, 0], by = c.length > 3;
+  const ord = ["1st", "2nd", "3rd"];
+  const rows = ord.map((o, i) => `<tr><td class="l">${o} choice</td><td>${fmt(c[i] || 0)}</td>${by ? `<td>${fmt(c[3 + i] || 0)}</td>` : ""}<td>${i === 0
+      ? (c[0] ? `<b>${by || !q[2] ? "" : q[2] < c[0] ? "≤" : ""}${pct(Math.min(1, q[2] / c[0]))}</b>` : `<span class="na">—</span>`)
+      : `<span class="na" title="Someone who listed this hunt ${o} only reached it after missing their earlier choices, so drew ÷ applied isn't the odds of drawing it as a ${o} choice.">—</span>`}</td></tr>`).join("")
+    + (by && c[6] ? `<tr><td class="l" title="Deer and elk applicants can add a 4th choice: any hunt for the same weapon that still has licenses left.">4th choice</td><td class="na">—</td><td>${fmt(c[6])}</td><td class="na">—</td></tr>` : "")
+    + `<tr class="tot"><td class="l">All</td><td>${fmt((c[0] || 0) + (c[1] || 0) + (c[2] || 0))}</td>${by ? `<td>${fmt(q[0])}</td>` : ""}<td></td></tr>`;
+  return dsec("pl", `${D} draw (${resWho()})`,
+    `<table class="pts id-draw"><thead><tr><th class="l">Choice</th><th>Applied</th>${by ? "<th>Drew</th>" : ""}<th>Odds</th></tr></thead><tbody>${rows}</tbody></table>` +
+    `<p class="na yby-note">${fmt(q[0])} of the hunt's ${fmt(h.lic26)} licenses went to ${resWho()}. ${by
+      ? `Applications are drawn in random order, and each runs down its own 1st, 2nd and 3rd choices before the next, so applicants who listed this hunt 2nd or 3rd took licenses too. The odds are for listing it 1st.`
+      : `NMDOW's bear and turkey report counts applicants by choice but gives only how many licenses each pool drew, so the 1st-choice odds count every license the pool drew: exact when 1st choices took them all, otherwise at most this.`}</p>`);
+}
+function nmYbyHtml(st, sp, h, a){
+  const res = curRes(), D = st.drawYear, N = nextYear(st);
+  if (h.isNew) return "";
+  const ys = Object.keys(h.hist || {}).sort();
+  const rowOf = (y, e, lic) => {
+    const q = (e.q || {})[res] || [0, 0, 0], r = (e[res] || [])[0], a1 = r ? r[1] : 0;
+    return {y, lic, pool: q[0], a1, d1: q[2], noCh: !!e.noChoice, no: e.no};
+  };
+  const rows = ys.map(y => rowOf(y, h.hist[y], h.hist[y].lic)).concat([rowOf(String(D), {q: h.quota, [res]: h.rows[res], noChoice: h.noChoice, no: h.code26}, h.lic26)]);
+  const cell = (r, prev, k) => { const v = r[k], d = prev ? v - prev[k] : 0; return `${fmt(v)}${d ? ` <span class="dlt ${d > 0 ? "up" : "down"}">${d > 0 ? "+" : "−"}${fmt(Math.abs(d))}</span>` : ""}`; };
+  const other = rows.filter(r => r.no && r.no !== h.code26);
+  const body = rows.map((r, i) => `<tr><td>${r.y}${r.no && r.no !== h.code26 ? `<span class="na">*</span>` : ""}</td><td>${cell(r, rows[i - 1], "lic")}</td><td>${fmt(r.pool)}</td><td>${cell(r, rows[i - 1], "a1")}</td><td>${r.a1 ? `${r.noCh && r.d1 && r.d1 < r.a1 ? "≤" : ""}${pct(Math.min(1, r.d1 / r.a1))}` : "—"}</td></tr>`).join("");
+  const e = estOf(h);
+  const est = e ? `<tr class="proj-row"><td>${N} est.</td><td>${h.lic27 == null ? `<span class="na" title="Still to be posted; ${D}'s number is used">${fmt(h.lic26)}</span>` : fmt(h.lic27)}</td><td>${fmt(e[0])}</td><td class="na">—</td><td>${e[1] == null ? `<span class="na">—</span>` : `${h.noChoice && e[1] > 0 && e[1] < 1 ? "≤" : ""}${pct(e[1])}`}</td></tr>` : "";
+  return dsec("yby", `Year by year (${resWho()})`,
+    `<table class="pts trend"><thead><tr><th>Draw</th><th>Licenses</th><th title="Licenses the ${esc(resAdj())} pool drew, at any choice">Pool drew</th><th>1st choices</th><th>1st-choice odds</th></tr></thead><tbody>${body}${est}</tbody></table>` +
+    `<p class="na yby-note">Licenses are the hunt's total; the pool drew its share at any choice. The ${N} row is the booklet's licenses, the pool's share by the statute's split, and the estimate.` +
+    (other.length ? ` * Under another code that year (${other.map(r => `${r.y}: ${r.no}`).join(", ")}): NMDOW reused codes for other hunts in its ${other[0].y} rule cycle, so that year is matched by species, weapon, bag and description.` : "") + `</p>`);
+}
+
 function detailHtml(st, sp, h, a, p, ncol){
   const N = nextYear(st), max = Math.max(1, ...a.rows.map(r => r[1]));
   // Colorado moose/Rocky bighorn/goat (weighted) and desert bighorn (flat) have no
@@ -2031,7 +2127,7 @@ function detailHtml(st, sp, h, a, p, ncol){
   const poolTags = q => statePools().filter(([k]) => q && q[k]).map(([k]) => `${fmt(q[k][0])} ${resAdj(k).replace("-draw", "")}`).join(" · ");
   // Nevada: next year's quota by pool, this year's, and what 1st choices took of it.
   const nvTags = (q, s1) => statePools().filter(([k]) => q && q[k]).map(([k]) => `${fmt(q[k][0])} ${resAdj(k)}`).join(" · ");
-  const tagLine = st.lottery
+  const tagLine = st.est ? nmTagLine(st, h) : st.lottery
     ? `${N}: ${nvTags(h.next)}<br>${st.drawYear}: ${nvTags(h.quota)}${(q => !q || !q[0] ? "" : `<br><span class="na">In ${st.drawYear}, ${resAdj()} 1st choices drew ${q[2] >= q[0] ? `all ${fmt(q[0])}` : `${fmt(q[2])} of the ${fmt(q[0])}; the rest went to applicants who listed the hunt 2nd to 5th`}.</span>`)(h.quota[curRes()])}`
     : st.noPoints && h.unlimited
     ? `${st.drawYear}: unlimited · 1st choices drew ${statePools().map(([k]) => `${fmt((h.quota[k] || [0])[0])} ${resAdj(k)}`).join(", ")}`
@@ -2043,7 +2139,7 @@ function detailHtml(st, sp, h, a, p, ncol){
     ? `${N}: ${fmt(h.next.R[0])} resident · ${fmt(h.next.N[0])} nonresident<br>${st.drawYear}: ${fmt(h.quota.R[0])} resident · ${fmt(h.quota.N[0])} nonresident`
     : `${st.drawYear}: ${fmt(h.quota.R[0])} resident · ${fmt(h.quota.N[0])} nonresident<br><span class="na">${N} numbers not released yet</span>`;
   return `<tr class="detail"><td colspan="${ncol}"><div class="detail detail-grid">
-    <div>${st.noPoints ? idDrawHtml(st, sp, h, a) : dsec("pl", noPtsPool(sp) ? `${st.drawYear} draw (${resWho()})` : st.lottery ? `${st.drawYear} 1st choices by point level (${resWho()})` : `${st.drawYear} draw by point level (${resWho()})`, a.noFirst
+    <div>${st.est ? nmDrawHtml(st, sp, h, a) : st.noPoints ? idDrawHtml(st, sp, h, a) : dsec("pl", noPtsPool(sp) ? `${st.drawYear} draw (${resWho()})` : st.lottery ? `${st.drawYear} 1st choices by point level (${resWho()})` : `${st.drawYear} draw by point level (${resWho()})`, a.noFirst
       ? `<p class="na">No 1st-choice applicants for the ${fmt(a.tags)} tag${a.tags === 1 ? "" : "s"}${a.second ? `. They went to hunters who listed this hunt as a 2nd or later choice` : ""}.</p>` : `
       <table class="pts"><thead><tr><th>Points</th><th>Applied</th>${twoCol ? (wy ? "<th>By points</th><th>Random</th>" : "<th>Bonus drew</th><th>Random drew</th>") : "<th>Drew</th>"}<th${wyTip ? ` title="Share of each level that drew. Above the split it's who drew by points, as WGFD reports. Below it, it's the random-draw chance, the same for everyone, since the random draw ignores points (underlined)."` : ""}>${st.drawYear} success</th>${st.noProj ? "" : `<th>${N} est.</th>`}<th class="l">Share drawn</th></tr></thead><tbody>${rows}</tbody></table>
       <div class="legend">${legend}</div>${st.lottery ? `<p class="na yby-note">Only applicants who listed this hunt 1st. NDOW also reports 2nd to 5th choices, but someone who drew an earlier choice never reaches them, so their rates aren't odds. The ${N} column is the forecast for someone holding that many points in ${N}.</p>` : ""}`)}
@@ -2056,10 +2152,10 @@ function detailHtml(st, sp, h, a, p, ncol){
       ${a.model && !a.model.all && a.model.randTags > 0 ? `<p class="hat">${hatText(a.model, N, p)}</p>` : ""}`}
       <h3 style="margin-top:1.4rem">Hunt</h3><dl class="facts">
       ${(h.notes || []).length ? `<dt>Notes</dt><dd>${h.notes.map(n => `<span class="badge">${esc(n[0])}</span> ${esc(n[1])}`).join("<br>")}</dd>` : ""}
-      <dt>Hunt #</dt><dd><span class="code">${esc(h.huntNo ? String(h.huntNo) : h.code)}</span>${h.map ? ` · <a href="${esc(h.map)}" target="_blank" rel="noopener">Boundary map</a>` : ""}</dd>
-      <dt>${st.seasonYear || st.drawYear} season${(h.seasons||[]).length > 1 ? "s" : ""}</dt><dd>${seasons || "—"}</dd>
+      <dt>Hunt #</dt><dd><span class="code">${esc(h.huntNo ? String(h.huntNo) : h.code)}</span>${st.est && h.code26 && h.code26 !== h.code ? ` <span class="na">(${st.drawYear}: ${esc(h.code26)})</span>` : ""}${h.map ? ` · <a href="${esc(h.map)}" target="_blank" rel="noopener">Boundary map</a>` : ""}</dd>
+      <dt>${st.est ? nextYear(st) : st.seasonYear || st.drawYear} season${(h.seasons||[]).length > 1 ? "s" : ""}</dt><dd>${h.areas ? nmAreas(h) : seasons || "—"}</dd>
       <dt>Tags</dt><dd>${tagLine}</dd>
-      <dt>${hasHarvest(sp) ? esc(harvYear(sp)) + " harvest" : "Harvest"}</dt><dd>${!hasHarvest(sp) ? (st.state === "ID" ? (sp.key === "bear" ? `IDFG reports bear harvest but not how many hunted each controlled hunt, so there's no success rate.` : `IDFG's controlled turkey harvest figures stop at the 2021 season, so there's no recent success rate.`)
+      <dt>${hasHarvest(sp) ? esc(harvYear(sp)) + " harvest" : "Harvest"}</dt><dd>${st.est ? nmHarvText(sp, h) : !hasHarvest(sp) ? (st.state === "ID" ? (sp.key === "bear" ? `IDFG reports bear harvest but not how many hunted each controlled hunt, so there's no success rate.` : `IDFG's controlled turkey harvest figures stop at the 2021 season, so there's no recent success rate.`)
         : `CPW's ${esc(sp.short.toLowerCase())} harvest report gives harvest by unit but not how many hunted, so there's no success rate.`)
         : st.state === "WY" ? wyHarvestText(sp, h)
         : !hv ? (sp.harvestByUnit || st.state === "CO" ? "No harvest figure for these units and this season" : "No harvest record for this hunt #")
@@ -2067,7 +2163,7 @@ function detailHtml(st, sp, h, a, p, ncol){
         : hv[1] == null ? `${hv[3].toFixed(0)}% of permits filled · ${fmt(hv[2])} harvested on ${fmt(hv[0])} permits`
         : `${hv[3].toFixed(1)}% · ${fmt(hv[2])} harvested by ${fmt(hv[1])} hunter${hv[1] === 1 ? "" : "s"} afield (${fmt(hv[0])} ${st.lottery ? `tag${hv[0] === 1 ? "" : "s"} issued, residents and nonresidents together` : `permit${hv[0] === 1 ? "" : "s"}`})`}</dd>
       ${st.noProj ? "" : `<dt>${N} ${st.lottery ? "forecast" : "projection"}</dt><dd>${projText(a, st)}</dd>`}
-      ${st.noProj && lastRandom(a) && lastRandom(a).chance != null ? `<dt>${st.drawYear} random draw</dt><dd>${randLine(sp, a)}</dd>` : ""}
+      ${st.est ? `<dt>${N} estimate</dt><dd>${estText(st, h)}</dd>` : st.noProj && lastRandom(a) && lastRandom(a).chance != null ? `<dt>${st.drawYear} random draw</dt><dd>${randLine(sp, a)}</dd>` : ""}
     </dl>${promoHtml(sp, a, p)}</div>
   </div><button type="button" class="d-close" data-close="${esc(h.code)}">Close ▴</button></td></tr>`;
 }
@@ -2095,6 +2191,7 @@ function creepChart(rows, proj, projYear){
 }
 
 function trendHtml(st, sp, h, a){
+  if (st.est) return nmYbyHtml(st, sp, h, a);
   const years = Object.keys(h.hist || {}).sort();
   if (!years.length) return "";
   const res = curRes(), withQ = years.some(y => h.hist[y].q);
@@ -2346,8 +2443,25 @@ function renderExplain(st, sp){
     items.push([`Resident, regular, special`, `Wyoming draws residents, regular nonresidents and special nonresidents (a higher fee for the same licenses) separately, each with its own licenses and its own draw. Points belong to you, not the pool: a nonresident's elk points count in whichever of the regular or special draws they enter, so there's one points box per species. Residents have no points for elk, deer or antelope. The switch above the table picks the pool. Sheep, moose, goat and bison have no special draw.`]);
     items.push([`Hunts shown`, `Licenses for any or antlered animals: any and antlered elk, antlered and any deer, any antelope, antlered and any moose, rams and any bighorn sheep, any goat and any bison, plus the nonresident general licenses (elk by region since 2024, deer by region). Antlerless (including full-price antlerless elk and moose), cow/calf, doe/fawn, ewe/lamb, the small-bull elk licenses (four or five points or less) and the reduced-price licenses aren't shown, nor are landowner draws.`]);
   }
+  // New Mexico (st.est): a random draw with three pools and a next-year estimate. Its own list.
+  if (st.est){
+    const bt = (st.backtest || {})[curRes()];
+    items.length = 0;
+    items.push(
+      [`${N} tags`, `The hunt's ${N} licenses from NMDOW's ${N}–${String(N + 1).slice(2)} Hunting Rules and Info booklet, split into pools by the statute: at least 84% to residents (rounded up), 10% to applicants with a registered outfitter, 6% to nonresidents without one. NMDOW doesn't publish each hunt's split ahead of the draw, so this is an estimate; the same rule gave NMDOW's exact split for ${st.backtest && st.backtest.rule ? `${fmt(st.backtest.rule.ok)} of ${fmt(st.backtest.rule.n)}` : "most"} fully drawn hunts in ${D - 4}–${D}. Wildlife management area hunts go to residents only. The small line shows what the pool drew in ${D} and the change.`],
+      [`${D} applicants`, `Applicants in this pool who listed the hunt as their 1st choice in the ${D} draw, from NMDOW's drawing odds report. 2nd and 3rd choices are in each hunt's detail.`],
+      [`${D} 1st-choice odds`, `Licenses drawn by 1st-choice applicants in this pool divided by those applicants ("25 for 148"). New Mexico has no points, so everyone listing the hunt 1st had the same chance. For bear and turkey NMDOW gives only how many licenses each pool drew, not which choice drew them, so the rate counts every license and is marked ≤ (at most).`],
+      [`${N} est. 1st-choice odds`, `${D}'s 1st-choice rate for this pool, times the change in the hunt's licenses from ${D} to ${N}, at most 100%. It assumes the same number of applicants and that 1st choices take the same share of the licenses. ${bt && bt.est != null ? `Tested on NMDOW's ${D - 4}–${D} draws, each year estimated from the one before: it missed the actual ${resAdj()} 1st-choice rate by ${bt.est.toFixed(1)} percentage points on average (${fmt(bt.n)} pools), about the same as simply repeating last year's rate (${bt.same.toFixed(1)}). Applicant numbers swing from year to year, and that's most of the miss.` : ""} A hunt new for ${N} has no estimate.`],
+      ...(hasHarvest(sp) ? [[`${H} harvest success`, `From NMDOW's ${H}–${String(H + 1).slice(2)} harvest report for that hunt under its ${D} code: the share of reporting hunters who took an animal, residents and nonresidents together.`]] : []),
+      [`Pools`, `The switch picks the pool: residents, nonresidents applying without an outfitter, or the outfitter pool (residents or nonresidents who signed a contract with a registered New Mexico outfitter before applying; the outfitter or a guide must be with them in the field). Each pool draws only its own licenses. NMDOW warns that outfitted applicants rarely draw a hunt with 6 or fewer licenses, and nonresidents one with 12 or fewer.`],
+      [`Hunt choices`, `Each application lists up to three hunts. NMDOW gives every application a random number, and in that order each one is matched to its 1st choice, then 2nd, then 3rd, before the next application. So licenses also go to applicants who listed a hunt 2nd or 3rd, and an applicant who draws their 1st choice never reaches the others. Deer and elk can add a 4th choice: any hunt for the same weapon with licenses left.`],
+      [`New hunt codes`, `NMDOW renamed every hunt for ${N}: the code now says the species, unit, weapon and season, bag and hunt type (DER-2B-R3-FAD-PUB: deer, unit 2B, 3rd rifle hunt, fork-antlered, public draw). Each ${N} hunt is matched to its ${D} hunt by species, units, weapon, bag and season dates; the hunt detail shows the ${D} code. Hunts with no match are marked "New for ${N}". Earlier years follow the ${D} code back, which NMDOW kept from ${D - 3}; ${D - 4} was another rule cycle that reused codes for other hunts, so it's matched by description.`],
+      [`Grouping and filters`, `Hunts are grouped by unit while sorted by Hunt. The weapon buttons, search and the Hunt column's unit picker keep the groups. Sorting by another column, or a number filter, switches to a flat list. "Season dates" (next to Hunt) sorts by opening day, then unit name.`],
+      [`Season dates`, `From NMDOW's ${N}–${String(N + 1).slice(2)} booklet. Check it for each hunt's boundaries and rules.`],
+      [`Hunts shown`, `Public draw hunts for antlered or either-sex animals: fork-antlered and either-sex deer, mature-bull, either-sex and antler-point-restricted elk (with the bull-or-antlerless kinds), pronghorn bucks and either-sex, bighorn rams, either-sex and broken-horn oryx, ibex, either-sex Barbary sheep, javelina, and the bear and spring turkey draws. Antlerless, female/immature and ewe hunts aren't shown, nor are youth, mobility-impaired, military, veteran and private-land hunts, over-the-counter licenses or the enhancement auction and raffle.`]);
+  }
   // Idaho (st.noPoints): a random draw with no points, results only. Its own list replaces the rest.
-  if (st.noPoints){
+  else if (st.noPoints){
     const once = {moose: `Antlered moose is once in a lifetime in Idaho, and anyone who draws a moose tag waits two years to apply again. Super Hunt tags and tags from the second drawing or the leftover sale are exempt from both.`,
       sheep: `Each bighorn subspecies is once in a lifetime: one Rocky Mountain and one California ram. You can apply for only one of them a year, and anyone who draws waits two years. Tags from the second drawing or the leftover sale are exempt from both.`,
       goat: `Anyone who has taken a mountain goat in Idaho since 1977 can't apply again. Drawing and not filling the tag means a two-year wait. Tags from the second drawing or the leftover sale are exempt from both.`}[sp.key];
@@ -2594,8 +2708,34 @@ function starredHunts(st){
   }
   return out;
 }
+// New Mexico: tags, applicants, last draw's 1st-choice odds and the estimate, per starred hunt.
+function renderStarredNM(st, list){
+  const D = st.drawYear, N = nextYear(st);
+  const heads = ["", "Species", "Hunt", `${N} tags`, `${D} applicants`, `${D} 1st-choice odds`, `${N} est. 1st-choice odds`];
+  $("#starHead").innerHTML = heads.map((h, i) => `<th class="${i < 3 ? "l" : ""}${i === 0 ? " c-star" : ""}">${esc(h)}</th>`).join("");
+  $("#starSum").innerHTML = list.length ? `<b>${list.length}</b> starred hunt${list.length === 1 ? "" : "s"} across every species, for the pool picked above the table. Click a hunt to open it in its species table.` : `Starred hunts from every species show up here.`;
+  if (!list.length){
+    $("#starBody").innerHTML = `<tr><td colspan="${heads.length}" class="star-empty">No starred hunts yet. Click the <b style="color:var(--orange)">★</b> next to any hunt in a species table to add it here.</td></tr>`;
+    return;
+  }
+  $("#starBody").innerHTML = list.map(({s, h}) => {
+    let a, rnd, est, e;
+    spOverride = s;
+    try { a = analyze(h, curRes(), s.system); rnd = rndCell(a); est = estCell(st, h); e = estOf(h); } finally { spOverride = null; }
+    const id = st.state + ":" + h.code;
+    return `<tr class="srow" data-sp="${esc(s.key)}" data-code="${esc(h.code)}" data-odds="${e && e[1] != null ? oddsClass(e[1]) : ""}" tabindex="0">
+      <td class="c-star l k-star"><button type="button" class="star" data-star="${esc(id)}" aria-pressed="true" aria-label="Unstar ${esc(h.unit)} ${esc(h.code)}">★</button></td>
+      <td class="l sp k-sp">${s.icon ? `<img src="${esc(s.icon)}" alt="">` : ""}<span>${esc(s.short || s.label)}</span></td>
+      <td class="l hunt k-unit"><div class="unit">${esc(h.unit)}</div><div class="meta">${esc(h.weapon)} · <span class="code">${esc(h.code)}</span></div></td>
+      <td class="k-tags" data-label="${N} tags"><span class="big">${fmt(a.next[0])}</span></td>
+      <td class="k-apps" data-label="${D} applicants"><span class="big">${fmt(a.apps)}</span></td>
+      <td class="k-rnd" data-label="${D} odds">${rnd}</td><td class="k-mine" data-label="${N} est. odds">${est}</td>` +
+      (hasHarvest(s) ? `<td class="m-only k-harv" data-label="${harvYear(s)} harvest">${harvCell(h.harvest)}</td>` : "") + `</tr>`;
+  }).join("");
+}
 function renderStarred(st){
   const D = st.drawYear, N = nextYear(st), list = starredHunts(st);
+  if (st.est) return renderStarredNM(st, list);
   const np = !!st.noProj;
   const heads = ["", "Species", "Hunt", `${tagYear(st)} tags`, `${D} guaranteed at`]
     .concat(np ? [`${D} split group`, `${D} applicants`] : [`${N} projected guaranteed`, `${N} projected split`])
@@ -2849,6 +2989,17 @@ function fillSelects(){
       `<li>Everyone who applied for a hunt in ${D} and didn't draw applies for the same hunt in ${N}, with one more point (a weighted point once they have 3).</li>` +
       `<li>The number of new applicants at 0 points is the same as in ${D}.</li>` + tagsLi + `</ul>` +
       dropinSummary(N) + realPools;
+  } else if (st.est){
+    const bt = st.backtest || {}, PN = {R: "Residents", N: "Nonresidents", O: "Outfitter pool"};
+    const rows = ["R", "N", "O"].filter(k => bt[k] && bt[k].n).map(k => `<tr class="${k === curRes() ? "cur" : ""}"><td>${PN[k]}</td><td>${fmt(bt[k].n)}</td><td class="yes">${bt[k].est.toFixed(1)}</td><td>${bt[k].same.toFixed(1)}</td></tr>`).join("");
+    $("#assume").innerHTML = `<h2>About the ${N} estimate</h2><p>New Mexico's draw has no points, so the only question is how crowded a hunt will be. The estimate takes each pool's ${D} 1st-choice rate and scales it by the change in the hunt's licenses. It assumes:</p><ul>` +
+      `<li>As many people list the hunt 1st in ${N} as in ${D}.</li>` +
+      `<li>1st choices take the same share of the pool's licenses as in ${D} (the rest go to applicants who listed it 2nd or 3rd).</li>` +
+      `<li>The pools split the ${N} licenses by the statute's percentages, as NMDOW split them in ${D - 4}–${D}. Hunts the booklet marks New Mexico residents only stay residents only.</li></ul>` +
+      (rows ? `<p><b>How close it gets.</b> Tested on NMDOW's ${D - 4}–${D} draws, each year estimated from the one before on hunts that kept their code, against what 1st choices actually drew. Average miss in percentage points:</p>` +
+        `<div class="assume-scroll"><table class="assume-tbl"><thead><tr><th>Pool</th><th>Hunt-years</th><th>Estimate miss</th><th>Last year's rate miss</th></tr></thead><tbody>${rows}</tbody></table></div>` +
+        `<p>The estimate is about as good as last year's rate, not better: most of the miss is applicants moving between hunts, which nobody knows ahead of the draw. It does follow license changes, so a hunt that loses half its licenses shows half the odds. The outfitter pool swings the most because its pools are small.</p>` : "") +
+      `<p>NMDOW's ${N} hunt codes are all new, and some hunts were split, merged or moved; those are marked "New for ${N}" or "Area changed" and have no estimate or a looser one. Treat the estimate as a guide, not a promise.</p>`;
   } else if (st.noPoints){
     $("#assume").innerHTML = `<h2>About these numbers</h2>` +
       `<p>Idaho's controlled hunts are a random draw with no points: every 1st-choice applicant has the same chance, roughly the tags divided by the applicants. Each row shows the ${D} draw, and the hunt's detail has the 2nd choice, the second drawing and the four draws before. There's no ${N} projection on this page: with no points to carry over, last year's odds are the best guide, and they move with how many people apply.</p>`;

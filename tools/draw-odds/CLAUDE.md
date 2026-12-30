@@ -752,6 +752,87 @@ python -P tools/draw-odds/build_utah.py                # builds draw-odds-nevada
 
 **After NDOW posts the 2026 bonus point data (~January 2027):** set `YEARS = range(2023, 2027)`, `DRAW_YEAR = 2026`, `DRAW_YEAR_NEXT = 2027`, add the 2027 quota regulation (`QUOTA_2026` → next year's CR) and bear regulation, rerun download, parse and assemble. Delete the old `nv-2025.json` only after checking the new one.
 
+## New Mexico (built 2026-12-30, under construction)
+
+`tools/draw-odds/build_newmexico.py` builds `data/draw-odds/nm-2026.json`, and `build_utah.py` builds it into `draw-odds-new-mexico.html`. `states.json` has NM `"building": true` until the owner reviews it.
+
+```
+python -P tools/draw-odds/build_newmexico.py             # download any missing sources, parse anything not yet in data/draw-odds/raw
+python -P tools/draw-odds/build_newmexico.py --reparse   # re-parse every source into raw/ (--refresh also re-downloads)
+python -P tools/draw-odds/build_newmexico.py --assemble  # raw/ -> nm-2026.json + local _preview-new-mexico.html
+```
+
+**The owner's decisions (2026-12-30):**
+- **Basis:** the 2027-28 hunts. NMDOW renamed every hunt code for 2027 (`DER-2B-R3-FAD-PUB`; pronghorn's prefix went from ANT to PRG). Each 2027 hunt is matched to its 2026 hunt (old codes like `DER-1-101`), and back to 2022. Switch to 2027 results after the April 2027 draw.
+- **Species:** deer, elk, pronghorn, bighorn sheep (rams), oryx, ibex, Barbary sheep, javelina, bear, turkey. Oryx, ibex, Barbary sheep and javelina have no icon.
+- **Hunts:** public draw (`PUB`), antlered and either-sex bags only. No antlerless, youth, mobility-impaired, military, private-land or veteran hunts, and no OTC hunts.
+- **Odds:** a 2027 estimate of the 1st-choice chance per pool, with 2026's actual 1st-choice odds beside it.
+
+**Draw facts the page relies on:**
+- **The draw:** random, with no points. Up to 3 choices; deer and elk can add a 4th, which is any hunt for the same weapon with licenses left. Applications are drawn in random order, and each runs down its own choices before the next.
+- **Pools:** the statute gives at least 84% to residents, 10% to an outfitter pool (residents or nonresidents with a registered outfitter) and 6% to nonresidents. WMA hunts are residents only.
+- **The split rule used for 2027:** R = ceil(0.84 L), O = ceil(0.10 L - 0.5) clamped, N = the rest. A hunt is residents only if the booklet text matches /Residents? Only/i. The backtest shows the rule gives NMDOW's exact split on 2,024 of 2,223 oversubscribed hunts.
+- **Fee tiers:** S standard, Q quality, HD high demand. Q and HD hunts get notes.
+
+**Sources** (cached in `OneDrive\Documents\Hunting\DrawOddsData\newmexico`; `FILES` in the builder lists each with its wpdmdl id):
+- **Drawing odds reports 2022-2026:** xlsx, read by header names. Per hunt: licenses, 1st/2nd/3rd-choice applicants per pool, and licenses drawn per pool by choice (1st-4th).
+- **Bear and turkey reports:** separate files.
+  - From 2023 on, they give only the licenses each pool drew, not which choice drew them (`byChoice` false). For those hunts the page counts every license as a 1st choice and marks the odds "≤".
+  - The 2023 file is a PDF (`parse_bt_pdf`). Wrapped descriptions start on the lines above the code line, and the parser joins them.
+- **The 2027-28 booklet** (`book27`): code, unit, area, weapon, dates, fee tier, licenses (None = TBD, "U" = unlimited) and bag.
+  - Wrapped codes and dates are rejoined.
+  - Header footnote marks are stripped: units run 2-59, so "Unit 82" is unit 8.
+  - Bighorn area tables are on pp. 116-118 (`bhs_areas`). Some bighorn areas are "TBD", so `lic27` is null.
+- **The 2026 booklet** (`book26`): used for links. Pronghorn codes are listed twice (public and private tables); `pick26` chooses the listing by licenses.
+- **2025-26 harvest reports** (`parse_harvest`):
+  - **Lines:** rebuilt from characters with `pdf_lines`.
+  - **Pronghorn:** has public and private rows under one code; the row whose licenses match the 2025 draw is used.
+  - **Bighorn:** read with `extract_tables` (public ram rows only) because the text layer is out of order.
+  - **Turkey:** the report is by unit, so turkey shows no harvest.
+  - **Bear:** there is no bear harvest report.
+- **Parsed copies:** everything is parsed into `data/draw-odds/raw/newmexico_{odds_2022..2026,hunts_2027,hunts_2026,harvest_2025}.json`, which are kept in git.
+
+**Linking** (`link_2026`, then `chain`):
+- **2027 → 2026:**
+  - **Bear:** keeps its codes.
+  - **Bighorn:** `BHS_LINK` maps RM to BHS-1-201 and desert to BHS-1-204.
+  - **Everything else:** same species, weapon and bag, and a 2026 PUB hunt.
+    - With the same units: opening within 14 days, or within 25 days if the licenses are also the same.
+    - With different units: the units must overlap (or one side is statewide), with the same licenses and opening within 14 days.
+  - Ties are settled greedily by score.
+  - Hunts without a match are "New for 2027", with no history and no estimate.
+- **Back years:**
+  - **2023-2025:** the same code, with the same bag and a similar description (`similar` ignores the "Permit bag limit is ..." sentence).
+  - **2022:** another rule cycle that reused codes. It links only where exactly one hunt has the same species, weapon, bag and a similar description, and the page marks that row "*".
+- **Checked 2026-12-30** by an independent agent against the source files: 2026 and history numbers matched on all 675 hunts, `lic27` on all 636 readable lines, 40 sampled links were plausible, and harvest matched 525 of 525. Two known oddities remain:
+  - In the 2024 report, the BHS-1-204 nonresident 2nd-choice drawn cell is the letter "a"; it's read as 1.
+  - The BHS-RM area label loses its wrapped "Turkey Creek)".
+
+**The estimate** (`estimate`; JS `estOf` and `estText`):
+- **Formula:** est = min(1, rate26 × lic27 / lic26), where rate26 = 1st choices drawn ÷ 1st-choice applicants for the pool. It assumes 2026's applicants again.
+- **Edge cases:** a pool with no 2027 licenses shows "no tags". TBD licenses use 2026's number.
+- **Backtest, 2022→2023 … 2025→2026** (mean miss in percentage points):
+
+  | Pool | Estimate | Repeat last year's rate | Pools tested |
+  |---|---|---|---|
+  | Residents | 5.8 | 5.8 | 2,847 |
+  | Nonresidents | 7.0 | 6.9 | 1,966 |
+  | Outfitter | 12.5 | 12.6 | 1,670 |
+
+  Scaling by each pool's own licenses was worse (nonresidents 10.2), so the estimate scales by the hunt's total licenses. The page shows this backtest in "About the 2027 estimate".
+
+**Template** (all behind `st.est`, so the other states are unaffected; their rendered text was diffed before and after with no changes):
+- **Pools:** a third pool, "O" (Outfitter).
+- **Columns:** an est column "2027 est. 1st-choice odds", with "2026 1st-choice odds" beside it.
+- **Detail view:** a choice table (`nmDrawHtml`), a year-by-year table plus a 2027 est. row (`nmYbyHtml`), tag lines with the estimated split, harvest text, bighorn areas, and `h.place` (the booklet's area wording, shown under the hunt when it says more than the unit).
+- **Starred view:** `renderStarredNM`.
+
+**Testing:**
+- Scratch scripts `nm/cdp_check_nm.mjs` (10 species × R/N/O × 1400/500 px: errors, overflow, bad tokens) and `nm/cdp_ui_nm.mjs` (pool switch, every sort, search, weapons, est filter, stars, reload, every species and pool).
+- Both passed on 2026-12-30. The only console error is `site.webmanifest`, which fails over `file://`, as on every page.
+
+**After the April 2027 draw:** add the 2027 odds report to `FILES` and `ODDS_XLSX`, set DRAW_YEAR 2027 and NEXT_YEAR 2028, and use the 2028-29 booklet. The 2027 codes then link to themselves, so `link_2026` is only needed again if NMDOW renames codes.
+
 ## Backlog / ideas (owner agreed to "later")
 
 - **Owner to look up by hand (2026-12-06): Wyoming deer 130-1 and 141-1.** WGFD's 2025–26 draw reports call them "ANTLERED MULE DEER F…" (2022–23: "…MULE DEER O…"), while the 2026 season chapter (p14) says "Antlered mule deer or any white-tailed deer", which the page follows. If the license is really "four (4) points or more", it changed in kind and should get a "Changed" note.
