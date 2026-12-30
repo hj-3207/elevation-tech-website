@@ -267,7 +267,9 @@ def parse_quota(path):
             pending_cls = ln
             continue
         # "Archery Hunt 1341", "Muzzleloader Hunt Resident 1371", "Any Legal Weapon Hunt 10151*".
-        m = re.search(r"\bHunt\s+(?:Resident\s+|Nonresident\s+)?(\d{4,5})\**\s*$", ln)
+        m = re.search(r"\bHunt\s+(?:Resident\s+|Nonresident\s+)?(\d{4,5})(\**)\s*$", ln)
+        if i in skip:
+            continue
         if m and pending_cls:
             cls = pending_cls
             body = re.sub(r"^(Resident|Nonresident)\s+", "", cls)
@@ -275,7 +277,7 @@ def parse_quota(path):
             # Weapon and kind from the line before "Hunt NNNN": "Any Ram - Any Legal Weapon".
             weapon = ln[:m.start()].strip()
             cur = {"res": "R" if cls.startswith("Resident") else "N", "cls": cls, "key": key,
-                   "hunt": int(m.group(1)), "weapon": weapon, "rows": [], "notes": {}}
+                   "hunt": int(m.group(1)), "weapon": weapon, "rows": [], "notes": {}, "hstar": m.group(2)}
             out.append(cur); pending_cls = None
             continue
         if cur is None:
@@ -290,14 +292,22 @@ def parse_quota(path):
         if re.match(r"^TOTAL\b", ln, flags=re.I):
             continue
         # "A181 East - That portion of Unit 181 east of State Route 839" (desert sheep 2026) too.
-        nm = re.match(r"^([A-Z])\s*(That portion|This unit|.{0,3}portion|That|\d{3} [A-Za-z]+ - That)", ln)
-        if nm and "total" in cur:
-            # A lettered footnote ("B That portion of Unit 108 north of ..."); may wrap.
-            txt = ln[1:].strip()
+        # "A Interstate hunt with Utah" (Rocky ram 091) too.
+        nm = re.match(r"^([A-Z])\s*(That portion|This unit|.{0,3}portion|That|Interstate|\d{3} [A-Za-z]+ - That)", ln)
+        # Starred footnotes for rows marked *, ** or *** (or a starred "Hunt 10151*" header): elk
+        # 091 interstate, NAS Fallon in desert 181 East, NTTR in desert 280-282, private land in
+        # California 022, moose skull check. Only the first block of a key ("***Hunters and
+        # members ..." continues the NTTR one); deer 203's firearm footnote is the "Weapon limits" note.
+        sm_ = re.match(r"^(\*{1,3})\s*(\S.*)$", ln)
+        if (nm and "total" in cur) or sm_:
+            # A footnote ("B That portion of Unit 108 north of ..."); may wrap.
+            k = nm.group(1) if nm and "total" in cur else sm_.group(1)
+            txt = ln[len(k):].strip()
             j = i + 1
-            while j < len(lines) and lines[j] and not re.match(r"^([A-Z])\s*(That|This|\d{3} )|^(Resident|Nonresident)\b|^CR \d|^\d+$|^\*", lines[j]):
-                txt += " " + lines[j]; j += 1
-            cur["notes"][nm.group(1)] = txt
+            while j < len(lines) and lines[j] and not re.match(r"^([A-Z])\s*(That|This|Interstate|\d{3} )|^(Resident|Nonresident)\b|^CR \d|^\d+$|^\*", lines[j]):
+                txt += " " + lines[j]; skip.add(j); j += 1
+            if k not in cur["notes"] and "Special firearm" not in txt:
+                cur["notes"][k] = txt
             continue
         sm = re.search(SEASON_RE + r"\s+([\d,]+)\s*$", ln)
         if sm and "total" not in cur:
@@ -325,7 +335,7 @@ def parse_quota(path):
             print(f"  ! quota table {t['cls']} {t['hunt']}: rows add to {sum(r['quota'] for r in t['rows'])}, TOTAL {t.get('total')}")
         for r in t["rows"]:
             rows.append({"res": t["res"], "cls": t["cls"], "key": t["key"], "hunt": t["hunt"], "weapon": t["weapon"],
-                         "units": r["units"], "season": r["season"], "quota": r["quota"], "notes": t["notes"]})
+                         "units": r["units"], "season": r["season"], "quota": r["quota"], "notes": t["notes"], "hstar": t["hstar"]})
     return rows
 
 
@@ -359,6 +369,8 @@ def portion(s, notes=None):
     if found:
         return found[0]
     for letter, txt in (notes or {}).items():
+        if not letter.isalpha():        # "*" interstate notes name no portion
+            continue
         if re.search(rf"\b\d{{3}}\s*\*?{letter}\b|\b\d{{3}}{letter}\b", s or ""):
             found = [w for w in PORTION_WORDS if w in txt.lower()]
             if found:
@@ -843,6 +855,12 @@ def assemble():
                 if not q:
                     continue
                 for k2, txt in q["notes"].items():
+                    if k2.startswith("*"):
+                        # Exactly that many stars on the row ("271, 242**", "181 East*A"), or on the
+                        # table's "Hunt 10151*" header.
+                        if re.search(rf"(?<!\*){re.escape(k2)}(?!\*)", q["units"]) or q.get("hstar") == k2:
+                            notes[k2] = txt
+                        continue
                     if re.search(rf"\d{{3}}\s*\*?{re.escape(k2)}\b|\d{{3}}{re.escape(k2)}\b|\d{re.escape(k2)}(?!\*)|[*\s]{re.escape(k2)}(?=\s*(,|$))", q["units"]):
                         notes[k2] = txt
                 p = to25.get(id(q))
