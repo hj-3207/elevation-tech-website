@@ -1851,6 +1851,10 @@ function mineNote(m, p, o){
   if (m.randTags > 0 && m.entries > 0) return `${fmt(p + 1)} of ${fmt(Math.round(m.entries))} ${ui.showTrends ? "ent." : Math.round(m.entries) === 1 ? "entry" : "entries"}`;
   return "no random tags";
 }
+// Nevada's expected 1st-choice tags can be a fraction: a 1-tag hunt whose 2025 tag went to a 2nd+
+// choice expects 0.4 of a tag for 1st choices (the species' share), which mustn't read as "0 tags".
+const nvTagsN = x => x > 0 && x < 0.95 ? x.toFixed(1) : fmt(x);
+const nvTags = x => x > 0 && x < 0.95 ? `${x.toFixed(1)} of a tag` : `${fmt(x)} tag${fmt(x) === "1" ? "" : "s"}`;
 // The random-draw line in the hunt detail, by draw rule.
 function hatText(m, N, p){
   const tags = `${fmt(m.randTags)} tag${fmt(m.randTags) === "1" ? "" : "s"}`, who = esc(activeProfile().name);
@@ -1861,7 +1865,7 @@ function hatText(m, N, p){
     : `${N} random draw: ${tags} among about <b>${fmt(Math.round(m.eligible))}</b> applicants, everyone the same chance (no points).`;
   if (m.rule === "wy") return `${N} random draw: ${tags} among about <b>${fmt(Math.round(m.eligible))}</b> first-choice applicants who don't draw by points, one chance each whatever their points.`;
   if (m.rule === "nv"){
-    const n = Math.round(m.eligible), ent = Math.round(m.entries);
+    const n = Math.round(m.eligible), ent = Math.round(m.entries), tags = nvTags(m.randTags);
     if (m.tau === Infinity) return `${N} draw: about ${tags} for 1st choices and about ${fmt(n)} applicant${n === 1 ? "" : "s"}, so every 1st choice should draw.`;
     return `${N} draw: about ${tags} for 1st choices, among about <b>${fmt(n)}</b> applicant${n === 1 ? "" : "s"} holding ${fmt(ent)} draw numbers (points squared + 1 each).${p != null ? ` ${who} holds ${fmt(p * p + 1)}.` : ""}`;
   }
@@ -2103,7 +2107,7 @@ function trendHtml(st, sp, h, a){
     if (withQ){
       const q = e.q && e.q[res];
       // Idaho: a pool's "tags" are what it drew, so applicants who all missed are a 0, not "no tags".
-      if (!q || !q[0]) return st.noPoints && x.apps ? {y, tags: 0, apps: x.apps} : {y, none: true};
+      if (!q || !q[0]) return st.noPoints && x.apps ? {y, tags: 0, apps: x.apps} : {y, none: true, nolink: (e.nolink || []).includes(res)};
       return {y, tags: q[0], apps: x.apps, guar: x.apps ? x.guarPts : 0, split: x.split, leftover: x.leftover, shared: e.shared};
     }
     return {y, tags: x.tags, apps: x.apps, guar: x.guarPts, split: x.split, leftover: x.leftover, shared: e.shared};
@@ -2123,9 +2127,10 @@ function trendHtml(st, sp, h, a){
   if (st.lottery){
     // Nevada: each year's quota, 1st-choice applicants, how many of them drew (q[2]) and their rate.
     const s1 = r => { const e = r.y === String(st.drawYear) ? h : {quota: h.hist[r.y].q || {}}; const q = e.quota && e.quota[res]; return q ? q[2] : null; };
-    const body = rows.map((r, i) => r.none ? `<tr><td>${r.y}</td><td colspan="4" class="na">no ${resAdj()} tags that year</td></tr>` :
+    // nolink: NDOW drew this pool in these units that year, but as a hunt with other units or portions.
+    const body = rows.map((r, i) => r.none ? `<tr><td>${r.y}</td><td colspan="4" class="na">${r.nolink ? `not comparable: that year's ${resAdj()} hunt covered other units or portions` : `no ${resAdj()} tags that year`}</td></tr>` :
       `<tr><td>${r.y}</td><td>${cell(r, rows[i-1], "tags")}</td><td>${cell(r, rows[i-1], "apps")}</td><td>${s1(r) == null ? "—" : fmt(s1(r))}</td><td>${r.apps && s1(r) != null ? pct(Math.min(1, s1(r) / r.apps)) : "—"}</td></tr>`).join("") +
-      (m && !m.noTags ? `<tr class="proj-row"><td>${nextYear(st)} forecast</td><td>${fmt(a.next[0])}</td><td class="na">—</td><td>${fmt(Math.round(a.next[2]))}</td><td class="na">—</td></tr>` : "");
+      (m && !m.noTags ? `<tr class="proj-row"><td>${nextYear(st)} forecast</td><td>${fmt(a.next[0])}</td><td class="na">—</td><td>${nvTagsN(a.next[2])}</td><td class="na">—</td></tr>` : "");
     return dsec("yby", `Year by year (${resWho()})`,
       `<table class="pts trend"><thead><tr><th>Draw</th><th>Tags</th><th>1st choices</th><th>Drew</th><th>Rate</th></tr></thead><tbody>${body}</tbody></table>` +
       `<p class="na yby-note">Tags are the ${resAdj()} quota; 1st choices are applicants who listed the hunt 1st, and how many of them drew. The rest of the tags went to applicants who listed it 2nd to 5th. The ${nextYear(st)} row is the quota and the tags expected to go to 1st choices.</p>`);
@@ -2204,7 +2209,9 @@ function projText(a, st){
       hybrid: `With ${src}, no license goes by points; ${fmt(m.randTags)} go to the hybrid draw among applicants with 5+ points.`,
       nv: m.randTags <= 0
         ? `In ${st.drawYear} no 1st choice drew this hunt (its tags went to applicants who listed it 2nd to 5th), and the forecast assumes the same.`
-        : `With ${src}, about ${fmt(m.randTags)} tag${fmt(m.randTags) === "1" ? "" : "s"} should go to 1st choices (the share 1st choices took in ${st.drawYear}, scaled to the new quota). Everyone who missed in ${st.drawYear} comes back with one more point, the same number of new applicants start at 0, and each holds points squared + 1 draw numbers.`,
+        : `With ${src}, about ${nvTags(m.randTags)} should go to 1st choices (${a.tags > 0 && !a.randTags
+          ? `in ${st.drawYear} every tag went to applicants who listed the hunt 2nd to 5th, so this uses the share 1st choices took across the species' ${st.drawYear} hunts, scaled to the new quota`
+          : `the share 1st choices took in ${st.drawYear}, scaled to the new quota`}). Everyone who missed in ${st.drawYear} comes back with one more point, the same number of new applicants start at 0, and each holds points squared + 1 draw numbers.`,
     }[m.rule];
     return rnd || `With ${src}, there's no bonus tag; the only tag goes to the random draw.`;
   }

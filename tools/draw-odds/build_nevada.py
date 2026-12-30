@@ -389,10 +389,21 @@ def weapon_key(w):
     return w
 
 
+# Portions NDOW has named two ways: California ram 035D/035E were "West/East Portion" in 2024 and
+# "Jacksons/Bloody Runs" from 2025 (CR 26-11: D is west of Bottle Creek Road, the Jackson Mountains;
+# E is east of it, the Bloody Run and Slumbering Hills). Used for matching only, not hunt codes.
+PORTION_ALIAS = {(frozenset({"035"}), "jackson"): "west", (frozenset({"035"}), "bloody run"): "east"}
+
+
+def _portion_key(x):
+    p = portion(x["units"], x.get("notes"))
+    return PORTION_ALIAS.get((unit_set(x["units"]), p), p)
+
+
 def _same_kind(h, c):
     if c["key"] != h["key"] or c["res"] != h["res"] or weapon_key(c["weapon"]) != weapon_key(h["weapon"]):
         return False
-    pa, pb = portion(h["units"], h.get("notes")), portion(c["units"], c.get("notes"))
+    pa, pb = _portion_key(h), _portion_key(c)
     return not ((pa or pb) and pa != pb)
 
 
@@ -825,6 +836,7 @@ def assemble():
                  "quota": {}, "next": {}, "rows": {}, "choices": {}}
             notes = {}
             changed = {}
+            was = {}
             prev_any = None
             for res in ("R", "N"):
                 q = by.get(res)
@@ -865,10 +877,19 @@ def assemble():
                     cn = change_note(q, p)
                     if cn:
                         changed[cn] = 1
+                was[res] = p
                 hv = harv.get(id(p))
                 if hv:      # tags count even where nobody went afield (deer 201 NR muzzleloader)
                     t = h.setdefault("_harv", [0, 0, 0])
                     t[0] += hv["tags"] or 0; t[1] += hv["hunters"] or 0; t[2] += hv["success_n"] or 0
+            # Earlier years linked for one pool only: where NDOW did draw the other pool in these
+            # units that year (California ram 035 residents: the whole unit in 2022-23, not the
+            # Jacksons portion), say so, so the page doesn't read it as "no tags that year".
+            for y, e in h.get("hist", {}).items():
+                for res, p in was.items():
+                    if res not in e and any(c["key"] == key and c["res"] == res and weapon_key(c["weapon"]) == wk
+                                            and unit_set(c["units"]) & unit_set(p["units"]) for c in bp[int(y)]):
+                        e.setdefault("nolink", []).append(res)
             if "_harv" in h:
                 t = h.pop("_harv")
                 if t[1]:
