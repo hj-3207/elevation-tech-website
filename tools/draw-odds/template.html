@@ -1850,7 +1850,7 @@ function mineNote(m, p, o){
 }
 // The random-draw line in the hunt detail, by draw rule.
 function hatText(m, N, p){
-  const tags = `${fmt(m.randTags)} tag${m.randTags === 1 ? "" : "s"}`, who = esc(activeProfile().name);
+  const tags = `${fmt(m.randTags)} tag${fmt(m.randTags) === "1" ? "" : "s"}`, who = esc(activeProfile().name);
   if (m.rule === "hybrid") return `${N} hybrid draw: ${tags} drawn at random from about <b>${fmt(Math.round(m.eligible))}</b> first-choice applicants with 5+ points who don't draw by points, one chance each.${p != null ? (p >= 5 ? ` ${who} is in it.` : ` ${who} needs 5 points to be in it.`) : ""}`;
   if (m.rule === "weighted") return `${N} weighted draw: ${tags} among about <b>${fmt(Math.round(m.eligible))}</b> applicants with 3+ points. Each weighted point adds one more 3-point applicant's chance.${p != null ? (p >= 3 ? ` ${who}'s chance is ${fmt(p - 2)}× a 3-point applicant's.` : ` ${who} needs 3 points to be in it.`) : ""}`;
   if (m.rule === "flat") return m.randTags >= m.eligible
@@ -2201,7 +2201,7 @@ function projText(a, st){
       hybrid: `With ${src}, no license goes by points; ${fmt(m.randTags)} go to the hybrid draw among applicants with 5+ points.`,
       nv: m.randTags <= 0
         ? `In ${st.drawYear} no 1st choice drew this hunt (its tags went to applicants who listed it 2nd to 5th), and the forecast assumes the same.`
-        : `With ${src}, about ${fmt(m.randTags)} tag${Math.abs(m.randTags - 1) < 0.05 ? "" : "s"} should go to 1st choices (the share 1st choices took in ${st.drawYear}, scaled to the new quota). Everyone who missed in ${st.drawYear} comes back with one more point, the same number of new applicants start at 0, and each holds points squared + 1 draw numbers.`,
+        : `With ${src}, about ${fmt(m.randTags)} tag${fmt(m.randTags) === "1" ? "" : "s"} should go to 1st choices (the share 1st choices took in ${st.drawYear}, scaled to the new quota). Everyone who missed in ${st.drawYear} comes back with one more point, the same number of new applicants start at 0, and each holds points squared + 1 draw numbers.`,
     }[m.rule];
     return rnd || `With ${src}, there's no bonus tag; the only tag goes to the random draw.`;
   }
@@ -2379,10 +2379,10 @@ function renderExplain(st, sp){
       [`Your numbers`, `Under your odds, "26 of 4,210 numbers" means you hold 26 (5 points squared + 1) of the roughly 4,210 draw numbers 1st-choice applicants are expected to hold in ${N}. It's a guide to how crowded the hunt is, not the odds themselves.`],
       ...(hasHarvest(sp) ? [[`${H} harvest success`, `Percent of hunters afield who harvested in the ${H} season, from NDOW's big game hunt data for that hunt, residents and nonresidents together.`]] : []),
       [`Tag change`, `Change from the ${D} quota to ${N}'s, with the change since ${D - 1} underneath. Orange means fewer tags.`],
-      [`Bonus points`, `One point a year for each species you apply for (or buy a point for) without drawing it. Points are separate for each kind of tag: antlered deer, bull elk, horns-longer pronghorn, each kind of ram, goat, moose and bear. Drawing a tag for that kind, at any choice, takes them back to 0.`],
+      [`Bonus points`, `One point a year for each species you apply for (or buy a point for) without drawing it. Points are separate for each kind of tag: antlered deer, bull elk, horns-longer pronghorn, each kind of ram, goat, moose and bear. Drawing a tag for that kind, at any choice, or buying one first come, first served, takes them back to 0. Points are also lost if you skip applying (or buying a point) for that kind two years in a row while it has a season.`],
       ...(wait ? [[`Waiting period`, wait + ` Check NDOW's rules for the details.`]] : []),
       [`Hunt choices`, `Each application lists up to five hunts. Each applicant's lowest draw number is tried on their 1st choice, then 2nd, then 3rd, before the next number comes up, so a high-point applicant's 2nd choice can take a tag before a lower-point applicant's 1st. The page only forecasts 1st choices; the hunt detail shows the ${D} 2nd to 5th choices too.`],
-      [`Earlier years`, `Each hunt's earlier draws are matched by species, residency, weapon, units and season dates, since NDOW renumbers hunts. A hunt whose units or dates changed a lot starts fresh, so some show fewer years.`],
+      [`Earlier years`, `Each hunt's earlier draws are matched by species, residency, weapon, units and season dates, since NDOW renumbers hunts. A hunt whose units or dates changed a lot starts fresh, so some show fewer years. One that changed a little since ${D} (a unit dropped, a portion widened, a season moved) keeps its history and says so in a "Changed in ${N}" note.`],
       [`Grouping and filters`, `Hunts are grouped by unit while sorted by Hunt. The weapon buttons, search and the Hunt column's unit picker keep the groups. Sorting by another column, or a number filter, switches to a flat list. "Season dates" (next to Hunt) sorts by opening day, then unit name.`],
       [`Season dates`, sp.key === "bear" ? `From the Wildlife Commission's ${st.seasonYear} black bear season regulation. The hunt closes early once a unit group's female harvest limit is reached.` : `From the Wildlife Commission's ${st.seasonYear} quota regulation. Check NDOW's guide for each hunt's boundaries and rules.`],
       [`Hunts shown`, `Tags for antlered and horned animals: antlered mule deer, antlered elk, horns-longer-than-ears pronghorn, bighorn rams, mountain goat, antlered moose and black bear. Antlerless, spike elk, ewe, management and depredation hunts aren't shown, nor are junior, landowner, guided-nonresident, PIW, Silver State, Dream and Heritage tags.`]);

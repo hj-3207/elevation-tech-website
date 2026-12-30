@@ -435,15 +435,34 @@ def loose_match(h, cands, days=25):
     return best[1] if best else None
 
 
+def portion_match(h, cands, items, all_cands, days=25):
+    """Last pass: the only candidate with the same units, weapon and dates when just the portion
+    wording differs. The hunt data xlsx writes '104, 108, 121' for the draw report's '104, 121,
+    North portion of 108'; desert ram 173 was the northwest portion in 2025, the whole unit in 2026.
+    Not where the unit is split into portions on either side (desert ram 181: the whole unit in 2022,
+    East and West from 2023), so one portion doesn't take the whole unit's history."""
+    us = unit_set(h["units"])
+    like = lambda a, b, d=days: (a["key"] == b["key"] and a["res"] == b["res"] and weapon_key(a["weapon"]) == weapon_key(b["weapon"])
+                                 and unit_set(a["units"]) == us and _days(a, b) <= d)
+    same = sorted((c for c in cands if like(c, h)), key=lambda c: _days(h, c))
+    if not same or (len(same) > 1 and _days(h, same[1]) == _days(h, same[0])):
+        return None
+    # Portions of one unit open on the same day; another season of the same units (elk 104, 108,
+    # 121: Nov 6 and Nov 21) isn't a sibling.
+    if sum(1 for x in items if like(x, h, 3)) != 1 or sum(1 for c in all_cands if like(c, same[0], 3)) != 1:
+        return None
+    return same[0]
+
+
 def match_all(items, cands):
     """[(item, candidate or None)]: exact matches first, then loose ones; each candidate once."""
     left = list(cands)
     pairs = {}
-    for f in (best_match, loose_match):
+    for f in (best_match, loose_match, portion_match):
         for i, h in enumerate(items):
             if i in pairs:
                 continue
-            m = f(h, left)
+            m = f(h, left, items, cands) if f is portion_match else f(h, left)
             if m is not None:
                 pairs[i] = m
                 left.remove(m)
@@ -624,6 +643,26 @@ def season_tag(units):
     return m.group(1) if m else None
 
 
+def change_note(q, p):
+    """A 2026 hunt whose 2025 match had other units, another portion or a season that opened more
+    than 10 days apart -> the note text, else None."""
+    parts = []
+    if unit_set(q["units"]) != unit_set(p["units"]) or portion(q["units"], q["notes"]) != portion(p["units"], p.get("notes")):
+        u = clean_units(p["units"])
+        m = re.match(r"^(\w+) portion of (\d{3})$", u, re.I)
+        if m:
+            parts.append(f"covered only the {m.group(1).lower()} portion of Unit {m.group(2)}")
+        else:
+            lab, n = unit_label(p["units"])
+            parts.append(f"covered Unit{'s' if n > 1 else ''} {lab}")
+    if _days(q, p) > 10:
+        parts.append(f"ran {fmt_season(p['season'])}")
+    if not parts:
+        return None
+    return (f"In {DRAW_YEAR} this hunt {' and '.join(parts)}. The {DRAW_YEAR} results and the forecast come from that hunt, "
+            "so treat them as a rougher guide.")
+
+
 def first_rows(h):
     """A bonus-point hunt -> rows [points, 1st-choice applicants, 1st-choice drew, 0]."""
     return [[r[0], r[6], r[1], 0] for r in sorted(h["rows"], key=lambda r: -r[0]) if r[6] > 0]
@@ -730,7 +769,11 @@ def assemble():
         if len(got) != 1 or not new:
             continue
         p = to25[id(got[0])]
-        near = [q for q in new if doy(q["season"][0]) is not None and doy(p["season"][0]) is not None and abs(doy(q["season"][0]) - doy(p["season"][0])) <= 25]
+        # Opens within 25 days of the 2025 hunt, or overlaps its season (California ram 068: Sep 1 -
+        # Oct 31 in 2025 became Aug 20 - Sep 30 and Oct 1 - Nov 10).
+        pa, pb = doy(p["season"][0]), doy(p["season"][1])
+        near = [q for q in new if doy(q["season"][0]) is not None and pa is not None
+                and (abs(doy(q["season"][0]) - pa) <= 25 or (pb is not None and pa <= doy(q["season"][0]) <= pb))]
         if not near:
             continue
         tot = sum(q["quota"] for q in got + near)
@@ -781,6 +824,7 @@ def assemble():
                  "seasons": [["Season", a, b]], "wtype": wlabel, "notes": [], "map": "",
                  "quota": {}, "next": {}, "rows": {}, "choices": {}}
             notes = {}
+            changed = {}
             prev_any = None
             for res in ("R", "N"):
                 q = by.get(res)
@@ -817,14 +861,21 @@ def assemble():
                     e = h.setdefault("hist", {}).setdefault(str(y), {"q": {}})
                     e[res] = first_rows(cur)
                     e["q"][res] = [cur["quota"], 0, cur["total"]["s"][0]]
+                if id(q) not in split:
+                    cn = change_note(q, p)
+                    if cn:
+                        changed[cn] = 1
                 hv = harv.get(id(p))
-                if hv and hv["hunters"]:
+                if hv:      # tags count even where nobody went afield (deer 201 NR muzzleloader)
                     t = h.setdefault("_harv", [0, 0, 0])
-                    t[0] += hv["tags"] or 0; t[1] += hv["hunters"]; t[2] += hv["success_n"] or 0
+                    t[0] += hv["tags"] or 0; t[1] += hv["hunters"] or 0; t[2] += hv["success_n"] or 0
             if "_harv" in h:
                 t = h.pop("_harv")
-                h["harvest"] = [t[0], t[1], t[2], round(100 * t[2] / t[1], 4)]
-                stats["harvest"] += 1
+                if t[1]:
+                    h["harvest"] = [t[0], t[1], t[2], round(100 * t[2] / t[1], 4)]
+                    stats["harvest"] += 1
+            for cn in ([] if "_split" in h else changed):      # a split hunt's note already gives the 2025 season
+                h["notes"].append(["Changed in 2026", cn])
             if not prev_any:
                 h["notes"].append(["New in 2026", "Not in the 2025 draw under these units and dates, so there are no past results or forecast."])
                 stats["new"] += 1
