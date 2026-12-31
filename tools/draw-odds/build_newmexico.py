@@ -224,7 +224,11 @@ def parse_bt_pdf(path):
         h["lic"] = v[0]
         for k, p in enumerate("RNO"):
             h["apps"][p] = v[5 + 4 * k: 8 + 4 * k]
-        h["tot"] = {"R": v[19], "N": v[20], "O": v[21]}
+        # The pools' shares come from the percentage columns: for turkey the three "drawn" columns
+        # before them are by choice (1st/2nd/3rd), not by pool (TUR-1-105: 6 "NR" licenses with no
+        # nonresident applicants, R% 100). For bear the two agree.
+        n_, o_ = round(v[24] * v[22] / 100), round(v[25] * v[22] / 100)
+        h["tot"] = {"R": v[22] - n_ - o_, "N": n_, "O": o_}
         out[h["code"]] = h
     return out
 
@@ -298,14 +302,20 @@ def book27():
     pages = book_pages(BOOK27)
     rows = []
     for sp, (a, b) in SPECIES_PAGES27.items():
-        lines = [ln.strip() for p in range(a, b + 1) for ln in pages[p - 1].splitlines()]
+        # "\f" marks a page break: a row's qualifier lines never run onto the next page.
+        lines = [ln.strip() for p in range(a, b + 1) for ln in pages[p - 1].splitlines() + ["\f"]]
         head, last = "", None
         for i, ln in enumerate(lines):
-            # A code broken over two lines: "ELK-34-B1-APRE/6/A- S 200" + "PUB".
+            if ln == "\f":
+                last = None
+                continue
+            # A code broken over two lines: "ELK-34-B1-APRE/6/A- S 200" + "PUB", or with the
+            # qualifier before it: "ELK-53ECP-R1-MB- S 80" + "Cerro portion PUB".
             mw = re.match(rf"^(.*?)\b([A-Z]{{3}}-[A-Z0-9]+-[BMPRS]\d?-[A-Z0-9/]+)-\s+({FEE})\s+(\d+|TBD\*?)$", ln)
-            if mw and i + 1 < len(lines) and re.match(r"^(PUB|PVT|YTH|YPV|MOB|MPV|MIL|VET)\b", lines[i + 1]):
-                ln = f"{mw.group(1)}{mw.group(2)}-{lines[i + 1][:3]} {mw.group(3)} {mw.group(4)}"
-                lines[i + 1] = lines[i + 1][3:].strip()
+            mt = re.match(r"^(.*?)\s*\b(PUB|PVT|YTH|YPV|MOB|MPV|MIL|VET)\b\s*(.*)$", lines[i + 1]) if mw and i + 1 < len(lines) else None
+            if mt:
+                ln = f"{mw.group(1)}{mw.group(2)}-{mt.group(2)} {mw.group(3)} {mw.group(4)}"
+                lines[i + 1] = (mt.group(1) + " " + mt.group(3)).strip()
             m = re.match(rf"^(.*?)\s*\b{NEW_CODE}\s+({FEE})\s+(\d+|TBD\*?|Unlimited)$", ln) if sp != "BER" else \
                 re.match(rf"^(.*?)\s*\b(BER)-(\d)-(\d{{3}})()()()\s+({FEE})\s+(\d+)$", ln)
             if m:
@@ -342,8 +352,18 @@ def book27():
                 # Footnote marks stuck to the header: "Unit 6B (Valles Caldera)1", "Unit 82" (8, note 2).
                 head, last = re.sub(r"(?<=[)a-z])\d$", "", ln).strip(), None
                 continue
-            if last and (CONT.match(ln) or re.search(r"[/-]$", last["weapon"])) and len(ln) < 40:
+            # Qualifier lines under a row: "Any Legal / Mimbres" + "WMA only / NM" + "Resident Only",
+            # "Muzzle / Excluding" + "Cerro portion".
+            # At most two such lines, short, and not a table's trailing section title ("Pronghorn").
+            if last and len(ln) < 40 and (CONT.match(ln) or re.search(r"[/-]$", last["weapon"])
+                                          or ("/" in last["weapon"] and last.get("_q", 0) < 2 and len(ln) <= 30
+                                              and re.match(r"^[A-Za-z]", ln) and "HUNT" not in ln and not re.search(DATES, ln)
+                                              and ln not in ("Deer", "Elk", "Pronghorn", "Oryx", "Ibex", "Javelina", "Bear", "Turkey")
+                                              and not re.search(r"Draw|Season|Hunts$|[a-z]{3,} [a-z]{3,} [a-z]{3,} [a-z]{3,}", ln))):
                 last["weapon"] = (last["weapon"] + " " + ln).strip()
+                last["_q"] = last.get("_q", 0) + 1
+    for r in rows:
+        r.pop("_q", None)
     return rows
 
 
@@ -355,8 +375,11 @@ def book26():
     turkey and bear have no fee column, turkey's bag is words ("1 bearded turkey")."""
     pages = book_pages(BOOK26)
     out, head, last = {}, "", None
-    lines = [ln.strip() for t in pages for ln in t.splitlines()]
+    lines = [ln.strip() for t in pages for ln in t.splitlines() + ["\f"]]
     for i, ln in enumerate(lines):
+        if ln == "\f":
+            last = None
+            continue
         ln = ln.replace("–", "-") if re.search(r"[A-Z]{3}–\d–\d{3}", ln) else ln
         m = re.match(rf"^(.*?)\s*\b([A-Z]{{3}})-(\d)-(\d{{3}})\s+(?:({FEE})\s+)?(\d+)(?:\s+(.+))?$", ln)
         if m and m.group(2) in SP_OLD:
@@ -373,6 +396,10 @@ def book26():
             continue
         if HEAD.match(ln) and len(ln) < 120:
             head, last = re.sub(r"(?<=[)a-z])\d$", "", ln).strip(), None
+            continue
+        # A page's legend box ("Resident / Non-resident / Youth Only Season Dates") isn't a qualifier.
+        if re.search(r"Season Dates|Non-resident", ln):
+            last = None
             continue
         if last and (CONT.match(ln) or re.search(r"[/-]$", last["weapon"])) and len(ln) < 40:
             last["weapon"] = (last["weapon"] + " " + ln).strip()
@@ -434,7 +461,7 @@ def hunt_type_old(row, desc):
 KEEP_BAGS = {"DER": {"FAD", "FAMD", "FAWTD", "ESWTD"}, "ELK": {"ES", "MB", "MB/A", "APRE/6", "APRE/6/A"},
              "PRG": {"MB", "ES"}, "BHS": {"RAM"}, "IBX": {"ES"}, "BBY": {"ES"}, "ORX": {"ES", "BHO"},
              "TUR": {"BT"}, "JAV": {"ES"}, "BER": {"1B"}}
-BAG_OLD = {"F-IM": "F/IM", "VB": "BT", "1B": "1B"}
+BAG_OLD = {"F-IM": "F/IM", "VB": "BT", "2VB": "BT", "1B": "1B"}
 # Bighorn sheep: one code per kind in every year; the 2027 booklet lists the hunt areas under it.
 BHS_LINK = {"BHS-RM-R-RAM-PUB": "BHS-1-201", "BHS-D-R-RAM-PUB": "BHS-1-204"}
 
@@ -444,6 +471,8 @@ def iso_day(s):
 
 
 SCORES = {}
+DD = {}       # (new, old) -> days between the two openings (a year apart)
+SPLIT = {}    # new -> [2027 licenses of all the hunts split from the 2026 one, [their codes]]
 
 
 def link_2026(rows27, odds26, b26):
@@ -484,20 +513,77 @@ def link_2026(rows27, odds26, b26):
             # (deer muzzleloader hunts moved from early November to early October in 2027). Other
             # units (javelina's "units 19, 23-27" became "statewide except 28"; pronghorn 47 became
             # 47 & 48): only with the same licenses and within two weeks, and the hunt is marked.
+            # Pronghorn bow C21/C22/C25 moved from Aug 15 to Sept 11 (27 days) with the same units
+            # and licenses: up to 30 days then.
             n1, n2 = unit_nums(tk), unit_nums(tk2)
-            if n1 == n2 and not (dd <= 14 or (dd <= 25 and lic == h["lic"])):
+            if n1 == n2 and not (dd <= 14 or (dd <= 30 and lic == h["lic"])):
                 continue
             if n1 != n2 and not (lic == h["lic"] and dd <= 14 and (n1 & n2 or not n1 or not n2)):
                 continue
             score = (0 if tk == tk2 else 1 if n1 == n2 else 2) + 0.7 * len(fl ^ fl2) + dd / 7 + (0 if lic == h["lic"] else 0.5)
             pairs.append((score, r["code"], c))
             SCORES[(r["code"], c)] = score
+            DD[(r["code"], c)] = dd
     used = set(out.values())
     for score, new, old in sorted(pairs):
         if new in out or old in used:
             continue
         out[new] = old
         used.add(old)
+    # Links must keep the seasons' order: elk 49 R1 (Oct 16) -> 2026 Oct 17 and R2 (Oct 23) -> 2026
+    # Oct 10 cross; the later one is a new hunt (as in units 12, 21A, 50, ... where 2026's Oct 10
+    # hunt has no 2027 match).
+    by_code = {r["code"]: r for r in rows27}
+    def start26(old):
+        o = pick26(b26, old, odds26[old]["lic"])
+        return iso_day(o["seasons"][0][0]) if o and o["seasons"] else None
+    groups = {}
+    for new, old in out.items():
+        r = by_code[new]
+        if r["sp"] in ("BER", "BHS") or not r["seasons"] or start26(old) is None:
+            continue
+        key = (r["sp"], r["code"].split("-")[2][0], r["bag"], r["unit"])
+        groups.setdefault(key, []).append(new)
+    for news in groups.values():
+        changed = True
+        while changed:
+            changed = False
+            news.sort(key=lambda n: iso_day(by_code[n]["seasons"][0][0]))
+            for i in range(len(news)):
+                for j in range(i + 1, len(news)):
+                    a, b = news[i], news[j]
+                    if start26(out[a]) > start26(out[b]):
+                        drop = a if DD[(a, out[a])] > DD[(b, out[b])] else b
+                        del out[drop]
+                        news.remove(drop)
+                        changed = True
+                        break
+                if changed:
+                    break
+    # Hunts split from one 2026 hunt (Barbary sheep "GMUs 29, 30" became a unit 29 and a unit 30
+    # hunt on the same dates, 25 + 50 = 75 licenses): every part links to the 2026 hunt.
+    used = set(out.values())
+    free = [r for r in rows27 if r["code"] not in out and r["sp"] not in ("BER", "BHS") and r["seasons"] and isinstance(r["lic"], int)]
+    for c, h in odds26.items():
+        if c in used or SP_OLD.get(c[:3]) is None:
+            continue
+        o = pick26(b26, c, h["lic"])
+        if not o or not o["seasons"] or hunt_type_old(o, h["desc"]) != "PUB":
+            continue
+        n2 = unit_nums(unit_key(o["area"] if unit_key(o["area"])[0] else h["desc"], o["weapon"] + " " + h["desc"])[0])
+        if len(n2) < 2:
+            continue
+        b0 = iso_day(o["seasons"][0][0])
+        parts = [r for r in free if SP_OLD.get(c[:3]) == r["sp"] and W_OLD.get(c[4]) == W_NEW[r["code"].split("-")[2][0]]
+                 and BAG_OLD.get(h["bag"], h["bag"]) == r["bag"]
+                 and min(abs(iso_day(r["seasons"][0][0]) - 365 - b0), abs(iso_day(r["seasons"][0][0]) - 366 - b0)) <= 3
+                 and unit_nums(unit_key(r["area"], r["weapon"])[0]) < n2]
+        if len(parts) >= 2 and set().union(*(unit_nums(unit_key(r["area"], r["weapon"])[0]) for r in parts)) == n2 \
+                and sum(r["lic"] for r in parts) == h["lic"]:
+            for r in parts:
+                out[r["code"]] = c
+                SPLIT[r["code"]] = [h["lic"], [x["code"] for x in parts]]
+                free.remove(r)
     return out
 
 
@@ -569,7 +655,7 @@ def parse_harvest():
             if m:
                 code = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
                 lic, hunters = num(m.group(4)), num(m.group(7)) if m.group(7) else None
-                out.setdefault(code, []).append([lic, hunters, num(m.group(9)) + num(m.group(10)), num(m.group(8))])
+                out.setdefault(code, []).append([lic, hunters, num(m.group(9)) + num(m.group(10)), num(m.group(8)), num(m.group(9)), num(m.group(10))])
     # Bighorn sheep: a small table ("BHS 1-204 Any Ram | 25 25 100% | 100% | 25 ."), whose text
     # layer is out of order; read the table, public rows only (private, auction and raffle
     # licenses aren't drawn).
@@ -585,7 +671,7 @@ def parse_harvest():
                         continue
                     sold, _, _ = r[2].split()
                     taken = r[4].split()[0]
-                    out[f"BHS-{m.group(1)}-{m.group(2)}"] = [[num(sold), None, num(taken), num(r[3].rstrip("%"))]]
+                    out[f"BHS-{m.group(1)}-{m.group(2)}"] = [[num(sold), None, num(taken), num(r[3].rstrip("%")), num(taken), 0]]
     return out
 
 
@@ -650,12 +736,17 @@ def bag_label(sp, bag):
 
 def alloc(total, res_only):
     """2027 licenses per pool, by statute: at least 84% residents (rounded up), 10% outfitter
-    clients, 6% nonresidents; wildlife-management-area hunts all to residents. NMDOW's exact
-    rounding isn't published; this rule matches most 2022-2026 hunts (see the backtest)."""
+    clients, 6% nonresidents. Residents-only (wildlife management area) hunts keep the outfitter
+    pool, which goes to residents applying with an outfitter, and give the nonresident share to
+    residents: 2026's residents-only hunts match that on 60 of 77, and the other 17 had no
+    outfitter licenses drawn (the pool's leftovers go to residents). NMDOW's exact rounding isn't
+    published; this rule matches most 2022-2026 hunts (see the backtest)."""
+    o = max(0, math.ceil(total * 0.10 - 0.5 - 1e-9))
     if res_only:
-        return {"R": total, "N": 0, "O": 0}
+        o = min(o, total)
+        return {"R": total - o, "N": 0, "O": o}
     r = math.ceil(total * 0.84 - 1e-9)
-    o = max(0, min(math.ceil(total * 0.10 - 0.5 - 1e-9), total - r))
+    o = min(o, total - r)
     return {"R": r, "N": total - r - o, "O": o}
 
 
@@ -685,31 +776,122 @@ def similar(a, b):
 
 
 def chain(code26, odds):
-    """{year: old code} for 2022-2025: the same hunt in earlier draws. 2023-2026 kept their codes
-    (same code, same bag, a matching description); 2022 was another rule cycle that reused the
-    numbers, so 2022 links only where exactly one hunt has the same species, weapon, bag and
-    description."""
+    """{year: old code} for 2023-2025: the same hunt in earlier draws. 2023-2026 kept their codes:
+    same code and a matching description, and the same bag or, failing that, the same licenses
+    (NMDOW's 2023 report has the bag column scrambled for some deer hunts: DER-3-325 "ES",
+    FAMD/FAWTD swapped). 2022 is matched separately (link_2022)."""
     h26 = odds[DRAW_YEAR][code26]
     out, prev = {}, h26
     for y in range(DRAW_YEAR - 1, YEARS[0], -1):
         h = odds[y].get(code26)
         # Bighorn sheep: one code per kind every year, whatever the description says.
         same = h and code26.startswith("BHS")
-        if not same and (not h or h["bag"] and prev["bag"] and h["bag"] != prev["bag"] or not similar(h["desc"], prev["desc"])):
+        bag_ok = h and (not h["bag"] or not prev["bag"] or h["bag"] == prev["bag"] or h["lic"] == prev["lic"])
+        if not same and (not h or not bag_ok or not similar(h["desc"], prev["desc"])):
             break
         out[y] = code26
         prev = h
+    return out
+
+
+AREA_STOP = {"unit", "units", "gmu", "gmus", "and", "the", "of", "only", "in", "a", "portion", "hunt", "area", "areas",
+             "all", "on", "to", "wma", "wmas", "s", "or", "for", "east", "west", "north", "south"}
+
+
+def area_words(desc):
+    """What sets a hunt's area apart, for 2022 matching: unit numbers and place words, with
+    "except" kept ("Unit 23 except the Burro mountains" isn't "Unit 23, Burro mountains only";
+    WSMR "Red Canyon" isn't "Stallion Range")."""
+    d = re.sub(r"\s*permit bag limit is [^.]*\.?", "", (desc or "").lower())
+    d = d.replace("excluding", "except")
+    return (frozenset(unit_key(desc or "")[0]), frozenset(w for w in re.findall(r"[a-z]+", d) if w not in AREA_STOP and len(w) > 1))
+
+
+def link_2022(chains, odds):
+    """{2026 code: 2022 code}. 2022 was another rule cycle that mostly reused the numbers for other
+    hunts, so a 2022 hunt links only when it's clearly the same: same species and weapon, the 2026
+    bag (2023's bag column is scrambled for some deer hunts), the same units and place words
+    (area_words), and then, in order:
+    1. the same code with the same licenses and applicants within half (pronghorn kept most codes:
+       ANT-1-118, 10 licenses);
+    2. a group of such hunts whose licenses line up in code order with the later group's (elk 21B
+       290/291/292 = 10/15/25 = R1/R2/R3; deer 24 bow whitetail 254/255 = 60/40 = B1/B2);
+    3. otherwise a mutual best match by resident 1st-choice applicants (within 40%, licenses within
+       25%) against all of the next year's hunts with the key, not only those still running.
+       A hunt that later split (ELK-1-370, 60 licenses, became two of 30) matches neither part.
+    Each 2022 hunt goes to one later hunt at most."""
     y = YEARS[0]
-    if y + 1 in out or DRAW_YEAR == y + 1:
-        if code26.startswith("BHS"):
-            cands = [code26] if code26 in odds[y] else []
-        else:
-            cands = [c for c, h in odds[y].items() if c[:5] == code26[:5] and (h["bag"] == prev["bag"] or not h["bag"] or not prev["bag"])
-                     and similar(h["desc"], prev["desc"])]
-            exact = [c for c in cands if norm_desc(odds[y][c]["desc"]) == norm_desc(prev["desc"])]
-            cands = exact if len(exact) == 1 else cands
-        if len(cands) == 1:
-            out[y] = cands[0]
+    later = {}                       # 2026 code -> its earliest later year's hunt
+    for c26, ch in chains.items():
+        if y + 1 in ch or DRAW_YEAR == y + 1:
+            later[c26] = odds[min(ch)][c26] if ch else odds[DRAW_YEAR][c26]
+    out, used = {}, set()
+    for c26 in later:
+        if c26.startswith("BHS") and c26 in odds[y]:
+            out[c26] = c26
+            used.add(c26)
+    key = lambda code, bag, desc: (code[:5], bag, area_words(desc))
+    # 1. Same code, same licenses, same area.
+    for c26, prev in later.items():
+        h = odds[y].get(c26)
+        if c26 in out or not h or c26 in used:
+            continue
+        # ... and applicants within half: oryx renumbered in 2022 (ORX-1-120, 484 applicants, was
+        # the hunt that became 2023's ORX-1-112, 475; 2023's ORX-1-120 had 236), and pronghorn
+        # ANT-3-235 (265) isn't 2023's merged ANT-3-235 (766).
+        a0, a1 = h["apps"]["R"][0], prev["apps"]["R"][0]
+        if abs(a0 - a1) > 0.5 * max(a0, a1, 1):
+            continue
+        if h["lic"] == prev["lic"] and key(c26, h["bag"] or odds[DRAW_YEAR][c26]["bag"], h["desc"]) == key(c26, odds[DRAW_YEAR][c26]["bag"], prev["desc"]):
+            out[c26] = c26
+            used.add(c26)
+    # 2. Whole groups in code order: all of the next year's hunts with the key (not only those
+    # still running: 2023 had five WSMR Stallion broken-horn hunts, 112-120, 2022 four, and
+    # 112 has no 2027 hunt), zipped with 2022's when the license lists agree.
+    g_new, g_old = {}, {}
+    for c, h in odds[y + 1].items():
+        bag = odds[DRAW_YEAR][c]["bag"] if c in odds[DRAW_YEAR] else h["bag"]
+        if bag:
+            g_new.setdefault(key(c, bag, h["desc"]), []).append(c)
+    for c, h in odds[y].items():
+        if h["bag"]:
+            g_old.setdefault(key(c, h["bag"], h["desc"]), []).append(c)
+    for k, news in g_new.items():
+        olds = g_old.get(k, [])
+        news, olds = sorted(news), sorted(olds)
+        # ... and every pair's resident 1st-choice applicants within 60% (elk 5A: 2022's 115 had
+        # 6, 2023's 144 had 76, so the seasons were reordered and the group isn't zipped).
+        close = lambda a0, a1: abs(a0 - a1) <= 0.6 * max(a0, a1, 1)
+        if len(news) == len(olds) and [odds[y + 1][n]["lic"] for n in news] == [odds[y][o]["lic"] for o in olds] \
+                and all(close(odds[y + 1][n]["apps"]["R"][0], odds[y][o]["apps"]["R"][0]) for n, o in zip(news, olds)):
+            for n, o in zip(news, olds):
+                if n in later and n not in out and o not in used:
+                    out[n] = o
+                    used.add(o)
+    g_old = {k: [c for c in v if c not in used] for k, v in g_old.items()}
+    # 3. Mutual best: the 2022 hunt closest in applicants (within 40%, licenses within 25%) to the
+    # later hunt, clearly closer than the next, and that later hunt in turn clearly the closest
+    # of all the next year's hunts with the key (running in 2027 or not) to the 2022 hunt.
+    def dist(h0, h1):
+        a0, a1, l0, l1 = h0["apps"]["R"][0], h1["apps"]["R"][0], h0["lic"], h1["lic"]
+        if abs(l0 - l1) > 0.25 * max(l0, l1):
+            return None
+        d = abs(a0 - a1) / max(a0, a1, 1)
+        return d if d <= 0.4 else None
+    def best(ds):
+        ds = sorted(x for x in ds if x[0] is not None)
+        return ds[0][1] if ds and (len(ds) == 1 or ds[0][0] + 0.15 < ds[1][0]) else None
+    taken = set(out)
+    for k, news in g_new.items():
+        olds = [c for c in g_old.get(k, []) if c not in used]
+        for n in news:
+            if n not in later or n in taken:
+                continue
+            o = best([(dist(odds[y][c], odds[y + 1][n]), c) for c in olds])
+            if o and best([(dist(odds[y][o], odds[y + 1][m]), m) for m in news]) == n:
+                out[n] = o
+                used.add(o)
+                taken.add(n)
     return out
 
 
@@ -736,8 +918,9 @@ def estimate(L27, lic27, h26):
     share of licenses going to 1st choices. Backtested on 2022-2026 against simply repeating last
     year's rate and against scaling by each pool's own licenses: about as good as the first and
     better than the second (pool numbers are small, and the rule's rounding isn't always NMDOW's).
-    how: "rate", "nofirst" (no 1st-choice applicants in 2026), "none" (no licenses for the pool in
-    2027)."""
+    how: "rate"; "open" (every 1st choice drew and the hunt had licenses left over in 2026, with
+    about as many in 2027: 100%); "nofirst" (no 1st-choice applicants in 2026); "nolic26" (the pool
+    had no licenses in 2026, so no rate); "none" (no licenses for the pool in 2027)."""
     out = {}
     scale = lic27 / h26["lic"] if h26["lic"] else 1.0
     for p in "RNO":
@@ -748,6 +931,10 @@ def estimate(L27, lic27, h26):
             out[p] = [0, 0 if a1 else None, "none"]
         elif not a1:
             out[p] = [L27[p], None, "nofirst"]
+        elif not t:
+            out[p] = [L27[p], None, "nolic26"]
+        elif d1 >= a1 and sum(h26["tot"].values()) < h26["lic"] and lic27 >= h26["lic"] * 0.9:
+            out[p] = [L27[p], 1.0, "open"]
         else:
             out[p] = [L27[p], round(min(1.0, d1 / a1 * scale), 5), "rate"]
     return out
@@ -770,7 +957,7 @@ def backtest(odds):
                 continue
             if h0["bag"] != h1["bag"] or not similar(h0["desc"], h1["desc"]):
                 continue
-            res_only = not (h1["tot"].get("N") or h1["tot"].get("O") or h0["tot"].get("N") or h0["tot"].get("O"))
+            res_only = not (h1["tot"].get("N") or h0["tot"].get("N") or sum(h1["apps"]["N"]))
             L1 = alloc(h1["lic"], res_only)
             if sum(h1["tot"].values()) == h1["lic"] and all(sum(h1["apps"][p]) >= L1[p] for p in "RNO"):
                 rule_n += 1
@@ -806,7 +993,13 @@ def unit_label(r):
 
 
 def clean_area(a):
-    a = re.sub(r",?\s*CWD detected in this area, see p(?:age|\.) ?\d+\)?", ")", a)
+    # Booklet cross-references mean nothing on the page: "(CWD detected in this area. See page
+    # 29)", "(Valles Caldera - Hunter orientation is required, see page 45)".
+    a = re.sub(r"\(\s*CWD detected in [^)]*\)", "", a, flags=re.I)
+    a = re.sub(r"[,.;]?\s*,?\s*CWD detected in [^,;)]*", "", a, flags=re.I)
+    a = re.sub(r"[,.;]?\s*\bsee p(?:age|\.) ?\d+", "", a, flags=re.I)
+    if a.count("(") > a.count(")"):
+        a += ")"
     a = re.sub(r"\(\s*\)", "", re.sub(r"\(see page \d+\)", "", a))
     a = re.sub(r"\(Bag Limit: [^)]*\)", "", a)
     return re.sub(r"\s+", " ", a).replace(" )", ")").strip(" ,")
@@ -817,12 +1010,17 @@ def assemble():
     b27 = raw(f"newmexico_hunts_{NEXT_YEAR}.json")
     b26 = raw(f"newmexico_hunts_{DRAW_YEAR}.json")
     harvest = raw(f"newmexico_harvest_{HARVEST_YEAR}.json")
-    rows27 = [r for r in b27["rows"] if r["type"] == "PUB" and r["bag"] in KEEP_BAGS[r["sp"]] and r["unit"] != "OTC"]
+    # Bear codes have no type: a youth hunt says so in its weapon text (BER-1-100 "Any Legal - Youth Only").
+    rows27 = [r for r in b27["rows"] if r["type"] == "PUB" and r["bag"] in KEEP_BAGS[r["sp"]] and r["unit"] != "OTC"
+              and not re.search(r"Youth Only|Mobility", r["weapon"], re.I)]
     # Bighorn rams: one row per code (the hunt areas are listed under it).
     for c in BHS_LINK:
         rows27.append({"sp": "BHS", "code": c, "unit": c.split("-")[1], "area": "", "weapon": "Any legal", "seasons": [],
                        "fee": "S", "lic": None, "bag": "RAM", "type": "PUB"})
     link = link_2026(rows27, odds[DRAW_YEAR], b26)
+    chains = {old: chain(old, odds) for old in set(link.values())}
+    for old, c22 in link_2022(chains, odds).items():
+        chains[old][YEARS[0]] = c22
     bt = backtest(odds)
     print(f"  backtest (MAE, points): " + ", ".join(f"{p} est {bt[p]['est']} vs same {bt[p]['same']} (n={bt[p]['n']})" for p in "RNO")
           + f"; pool rule exact on {bt['rule']['ok']}/{bt['rule']['n']}")
@@ -835,7 +1033,7 @@ def assemble():
             res_only = bool(re.search(r"Residents? Only", text, re.I))
             notes = []
             if res_only:
-                notes.append(["Residents only", "Open to New Mexico residents only (a wildlife management area hunt)."])
+                notes.append(["Residents only", "Open to New Mexico residents only (a wildlife management area hunt). The 10% outfitter pool still applies: it goes to residents who apply with a registered outfitter."])
             if spc == "BHS":
                 notes.append(["Once in a lifetime", "One Rocky Mountain bighorn ram and one desert bighorn ram in a lifetime. Applicants choose"
                               " up to three hunt areas and dates under the code; NMDOW's odds report counts the code as one hunt."])
@@ -861,9 +1059,17 @@ def assemble():
             h = {"code": r["code"], "unit": ul, "units": re.sub(r"^(Units?|GMUs?) ", "", area) if area and not area.startswith(("Premium", "Statewide")) else "",
                  "weapon": f"{wl} · {bag_label(spc, r['bag'])}", "wtype": wtype, "seasons": seasons, "notes": notes, "map": "",
                  "fee": r["fee"]}
-            # The booklet's area as written, shown under the hunt when it says more than the unit.
-            if h["units"]:
-                h["place"] = re.sub(r"^(?:Units?|GMUs?) ", "Units " if re.match(r"^(?:Units?|GMUs?) \S+\s*(?:,|&|and\b|/)", area) else "Unit ", area)
+            # The booklet's area as written, and any limit printed by the weapon ("Mimbres WMA only",
+            # "Excluding Cerro portion", oryx "Rhodes Canyon"), shown under the hunt when they say
+            # more than the unit.
+            place = re.sub(r"^(?:Units?|GMUs?) ", "Units " if re.match(r"^(?:Units?|GMUs?) \S+\s*(?:,|&|and\b|/)", area) else "Unit ", area) if h["units"] else ""
+            lim = area_limit(r["weapon"]) if spc != "BHS" else ""
+            if place and h["units"] == ul.replace("Unit ", ""):
+                place = ""
+            if lim and lim.lower() not in (place or "").lower():
+                place = f"{place or ul} · {lim}"
+            if place:
+                h["place"] = place
             if spc == "BHS":
                 h["areas"] = areas
                 h["units"] = ""
@@ -884,8 +1090,22 @@ def assemble():
             # stays that way when the booklet's wording says so; otherwise the statute's split.
             L27 = alloc(L, res_only)
             rows, quota, ch = pool_data(h26)
+            # A part of a split 2026 hunt: the rate scales by all the parts' licenses together.
+            sp_ = SPLIT.get(r["code"])
             h.update({"code26": old, "lic26": h26["lic"], "lic27": lic, "quota": quota, "rows": rows, "ch": ch,
-                      "next": {p: [L27[p], 0, L27[p]] for p in "RNO"}, "est": estimate(L27, L, h26)})
+                      "next": {p: [L27[p], 0, L27[p]] for p in "RNO"}, "est": estimate(L27, sp_[0] if sp_ else L, h26)})
+            if sp_:
+                h["split"] = sp_
+                h["notes"].append(["Split hunt", f"In 2026 this was one hunt ({old}, {h26['desc'] or 'the units together'}) with {h26['lic']} licenses;"
+                                   f" for 2027 it's split into {', '.join(sp_[1])}. The 2026 numbers and earlier draws are for the combined hunt,"
+                                   f" and the estimate assumes its applicants spread over the parts as the licenses do."])
+            dd = DD.get((r["code"], old))
+            if dd is not None and dd > 14 and o26_seasons(b26, old, h26["lic"]):
+                h["notes"].append(["Season moved", f"In 2026 this hunt ({old}) opened {o26_seasons(b26, old, h26['lic'])}; a different season can change demand."])
+            if h26["bag"] == "2VB":
+                # TUR-8 (Sandia): the booklet's turkey rules make it the one draw hunt with a limit of two.
+                h["weapon"] = h["weapon"].replace("Bearded turkey", "Two bearded turkeys")
+                h["notes"].append(["Two turkeys", "The bag limit on this hunt is two bearded turkeys (NMDOW's 2027-28 booklet), as in 2026."])
             if tbd:
                 h["tbd"] = 1
                 h["notes"].append(["Licenses TBD", f"Some of the 2027 hunt areas' licenses are to be posted by NMDOW by December 31, 2026;"
@@ -893,10 +1113,10 @@ def assemble():
             if not h26["byChoice"]:
                 h["noChoice"] = 1
             o26 = pick26(b26, old, h26["lic"])
-            if o26 and unit_nums(unit_key(r["area"], r["weapon"])[0]) != unit_nums(unit_key(o26["area"] if unit_key(o26["area"])[0] else h26["desc"])[0]):
+            if o26 and not sp_ and unit_nums(unit_key(r["area"], r["weapon"])[0]) != unit_nums(unit_key(o26["area"] if unit_key(o26["area"])[0] else h26["desc"])[0]):
                 h["notes"].append(["Area changed", f"In 2026 this hunt ({old}) was \"{h26['desc'] or o26['area']}\"; the 2026 results are for that area."])
             hist = {}
-            for y, c in chain(old, odds).items():
+            for y, c in sorted(chains[old].items(), reverse=True):
                 e = odds[y][c]
                 prow, pq, pch = pool_data(e)
                 hist[str(y)] = {**{p: v for p, v in prow.items() if v}, "q": pq, "ch": pch, "no": c, "lic": e["lic"]}
@@ -910,9 +1130,14 @@ def assemble():
             if hv:
                 lic25 = odds[HARVEST_YEAR][c25]["lic"]
                 x = next((v for v in hv if v[0] == lic25), hv[0])
-                h["harvest"] = [x[0], x[1], x[2], x[3]]
-                if c25 != old:
-                    h["harvestNo"] = c25
+                # An antlered-only hunt whose row has no males but females taken is a row NMDOW's
+                # report swapped (ELK-1-244 mature bull: 0 bulls, 8 cows, 50 sold; the antlerless
+                # 1-245 drew 50): leave it out rather than show another hunt's harvest.
+                swapped = r["bag"] in ANTLERED and len(x) > 5 and x[4] == 0 and x[5] > 0 and x[0] != lic25
+                if not swapped:
+                    h["harvest"] = [x[0], x[1], x[2], x[3]]
+                    if c25 != old:
+                        h["harvestNo"] = c25
             hunts.append(h)
         hunts.sort(key=lambda h: (natkey(h["unit"]), h["code"]))
         sp = {"key": key, "label": label, "short": short, "icon": icon, "system": "bonus", "rand": "flat",
@@ -935,6 +1160,31 @@ def assemble():
     out.write_text(json.dumps(state, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
     print(f"  wrote {out.relative_to(ROOT)} ({out.stat().st_size // 1024} KB)")
     return state
+
+
+ANTLERED = {"FAD", "FAMD", "FAWTD", "MB", "MB/A", "APRE/6", "APRE/6/A"}
+
+
+def area_limit(w):
+    """The limit a booklet row prints by the weapon: "Any Legal / Mimbres WMA only / NM Resident
+    Only" -> "Mimbres WMA only"; oryx "Rhodes Canyon"; nothing for the weapon alone, residents
+    only (a note), restricted muzzleloader (a note), statewide or once-in-a-lifetime (shown
+    elsewhere)."""
+    lim = re.sub(r"^(?:Any Legal|Bow|Muzzle(?:loader)?|Crossbow|Shotgun|Rifle)\b\s*(?:[/–-]\s*)?", "", w, flags=re.I)
+    lim = re.sub(r"(?:^|\s*/\s*|\s+)(?:NM\s+)?Residents?\s+Only\b", "", lim, flags=re.I)
+    lim = re.sub(r"(?:^|\s*/\s*)Restricted muzzleloader only", "", lim, flags=re.I)
+    lim = re.sub(r"\s*/\s*NM$|^NM$", "", lim).strip(" /-–,")
+    lim = re.sub(r"(\w)/ (\w)", r"\1/\2", lim)
+    return "" if re.match(r"^(?:Statewide|Youth Only|Once-in-a-|only$)", lim, re.I) else lim
+
+
+def o26_seasons(b26, old, lic):
+    o = pick26(b26, old, lic)
+    if not o or not o["seasons"]:
+        return ""
+    import datetime
+    d = datetime.date.fromisoformat(o["seasons"][0][0])
+    return f"{d.strftime('%b')} {d.day}"
 
 
 def natkey(s):

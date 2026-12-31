@@ -771,23 +771,34 @@ python -P tools/draw-odds/build_newmexico.py --assemble  # raw/ -> nm-2026.json 
 **Draw facts the page relies on:**
 - **The draw:** random, with no points. Up to 3 choices; deer and elk can add a 4th, which is any hunt for the same weapon with licenses left. Applications are drawn in random order, and each runs down its own choices before the next.
 - **Pools:** the statute gives at least 84% to residents, 10% to an outfitter pool (residents or nonresidents with a registered outfitter) and 6% to nonresidents. WMA hunts are residents only.
-- **The split rule used for 2027:** R = ceil(0.84 L), O = ceil(0.10 L - 0.5) clamped, N = the rest. A hunt is residents only if the booklet text matches /Residents? Only/i. The backtest shows the rule gives NMDOW's exact split on 2,024 of 2,223 oversubscribed hunts.
+- **The split rule used for 2027:** R = ceil(0.84 L), O = ceil(0.10 L - 0.5) clamped, N = the rest. A hunt is residents only if the booklet text matches /Residents? Only/i.
+  - **Residents-only hunts** keep the outfitter pool, for residents applying with an outfitter: O = ceil(0.10 L - 0.5), N = 0, R = the rest.
+    - This matches NMDOW's 2026 draw on 60 of 77 residents-only hunts; the other 17 had no outfitter licenses drawn because the pool went unfilled.
+    - Over 2022-2026 it's exact on 366 of 433 such hunts with outfitter demand, against 234 for the first version (all to residents).
+  - The backtest's "pool rule exact" is now 1,842 of 2,080 fully drawn hunts. It counts a different set of hunts than the first version's 2,024 of 2,223; the rule for other hunts didn't change.
 - **Fee tiers:** S standard, Q quality, HD high demand. Q and HD hunts get notes.
 
 **Sources** (cached in `OneDrive\Documents\Hunting\DrawOddsData\newmexico`; `FILES` in the builder lists each with its wpdmdl id):
 - **Drawing odds reports 2022-2026:** xlsx, read by header names. Per hunt: licenses, 1st/2nd/3rd-choice applicants per pool, and licenses drawn per pool by choice (1st-4th).
 - **Bear and turkey reports:** separate files.
-  - From 2023 on, they give only the licenses each pool drew, not which choice drew them (`byChoice` false). For those hunts the page counts every license as a 1st choice and marks the odds "≤".
-  - The 2023 file is a PDF (`parse_bt_pdf`). Wrapped descriptions start on the lines above the code line, and the parser joins them.
+  - From 2023 on, they give only the licenses each pool drew, not which choice drew them (`byChoice` false). For those hunts the page counts every license as a 1st choice and marks the odds "≤", at 100% too.
+  - The 2023 file is a PDF (`parse_bt_pdf`).
+    - Wrapped descriptions start on the lines above the code line, and the parser joins them.
+    - Pool totals come from the R%/NR%/O% columns × licenses. For turkey, the three "drawn" columns before them are by choice, not by pool (TUR-1-105 showed 6 "NR" licenses with no nonresident applicants); for bear the two agree.
 - **The 2027-28 booklet** (`book27`): code, unit, area, weapon, dates, fee tier, licenses (None = TBD, "U" = unlimited) and bag.
   - Wrapped codes and dates are rejoined.
   - Header footnote marks are stripped: units run 2-59, so "Unit 82" is unit 8.
   - Bighorn area tables are on pp. 116-118 (`bhs_areas`). Some bighorn areas are "TBD", so `lic27` is null.
-- **The 2026 booklet** (`book26`): used for links. Pronghorn codes are listed twice (public and private tables); `pick26` chooses the listing by licenses.
+  - **Wrapped codes:** a code can wrap with a qualifier before the type ("ELK-53ECP-R1-MB- S 80" + "Cerro portion PUB").
+  - **Qualifier lines:** a row's qualifier lines ("Mimbres" + "WMA only / NM" + "Resident Only") are joined, at most two such lines and never across a page ("\f" marks page breaks).
+  - **Area limits:** `area_limit()` turns the qualifier into `place` text on the page, e.g. "Unit 24 · Mimbres WMA only" and oryx "Rhodes Canyon"/"Stallion Range". `clean_area()` drops booklet cross-references ("see page 45", "CWD detected …").
+  - **Youth hunts:** bear codes have no type, so a youth bear hunt is spotted by "Youth Only" in its weapon text (BER-1-100) and left out.
+- **The 2026 booklet** (`book26`): used for links. Pronghorn codes are listed twice (public and private tables); `pick26` chooses the listing by licenses. A page's legend box ("Youth Only Season Dates") stops a row's qualifiers; before that fix, DER-1-433 read as a youth hunt.
 - **2025-26 harvest reports** (`parse_harvest`):
   - **Lines:** rebuilt from characters with `pdf_lines`.
   - **Pronghorn:** has public and private rows under one code; the row whose licenses match the 2025 draw is used.
   - **Bighorn:** read with `extract_tables` (public ram rows only) because the text layer is out of order.
+  - **Swapped rows:** an antlered-only hunt whose row shows 0 males, more than 0 females and licenses that don't match the 2025 draw is a row NMDOW swapped. ELK-1-244's row is really the antlerless 1-245's, so ELK-7-R1 shows no harvest rather than another hunt's.
   - **Turkey:** the report is by unit, so turkey shows no harvest.
   - **Bear:** there is no bear harvest report.
 - **Parsed copies:** everything is parsed into `data/draw-odds/raw/newmexico_{odds_2022..2026,hunts_2027,hunts_2026,harvest_2025}.json`, which are kept in git.
@@ -798,12 +809,29 @@ python -P tools/draw-odds/build_newmexico.py --assemble  # raw/ -> nm-2026.json 
   - **Bighorn:** `BHS_LINK` maps RM to BHS-1-201 and desert to BHS-1-204.
   - **Everything else:** same species, weapon and bag, and a 2026 PUB hunt.
     - With the same units: opening within 14 days, or within 25 days if the licenses are also the same.
+    - With the same units and licenses, a season moved up to 30 days still links, with a "Season moved" note (pronghorn bow C21/C22/C25: Aug 15 → Sept 11).
     - With different units: the units must overlap (or one side is statewide), with the same licenses and opening within 14 days.
   - Ties are settled greedily by score.
+  - **Crossed links:** links must keep season order within a unit, weapon and bag. Where two cross (elk 49 R2 and 4HR R2 → 2026 Oct 10), the one with the bigger date gap is dropped, as in the other units where 2026's Oct 10 rifle hunt has no 2027 match.
+  - **Split hunts:** a 2026 hunt split into parts on the same dates, whose units add up to its units and whose licenses add up to its licenses, links every part (`SPLIT`).
+    - Barbary sheep "GMUs 29, 30" became unit 29 and unit 30 hunts: 25 + 50 = 75 and 75 + 125 = 200.
+    - The parts get `split` = [total licenses, codes] and a "Split hunt" note. The estimate scales by the parts' total, and the 2026 numbers are the combined hunt's.
+  - **Turkey bag:** 2026 bag `2VB` maps to BT. TUR-8 (Sandia) is the one draw hunt with a limit of two bearded turkeys in both years; the page says "Two bearded turkeys".
   - Hunts without a match are "New for 2027", with no history and no estimate.
 - **Back years:**
-  - **2023-2025:** the same code, with the same bag and a similar description (`similar` ignores the "Permit bag limit is ..." sentence).
-  - **2022:** another rule cycle that reused codes. It links only where exactly one hunt has the same species, weapon, bag and a similar description, and the page marks that row "*".
+  - **2023-2025:** the same code with a similar description (`similar` ignores the "Permit bag limit is ..." sentence), and the same bag or else the same licenses. NMDOW's 2023 bag column is scrambled for some deer hunts (DER-3-325 "ES", FAMD/FAWTD swapped).
+  - **2022** (`link_2022`): another rule cycle, which renumbered and reused most codes. The page marks those rows "*". A 2022 hunt links only with the same species and weapon prefix, the 2026 bag, and the same `area_words` (unit set plus place words, keeping "except"). Then, in order:
+    1. **Same code:** the same code with the same licenses and applicants within half. Pronghorn kept most codes; oryx didn't (2022's ORX-1-120 isn't 2023's).
+    2. **Whole groups:** whole groups zipped in code order, against *all* of 2023's hunts with that key, not only those still running. The license lists must agree and every pair's resident 1st-choice applicants must be within 60%. This settles elk 21B (290/291/292 = 10/15/25 = R1/R2/R3) and deer 24 bow whitetail.
+    3. **Mutual best:** otherwise a mutual best match by applicants (within 40%, licenses within 25%, clearly closer than the next both ways) across all of 2023's hunts with the key.
+  - **Unclear 2022 matches get no 2022 year.** A hunt that split later (ELK-1-370, 60 licenses, became two of 30) matches neither part.
+  - **2022 coverage:** 475 hunts. Three independent rounds on 2026-12-31 checked the earlier versions hunt by hunt and every flagged error was fixed. The final rule changed no reviewed match; it dropped 24 unclear ones and added 8 whole-group matches.
+- **Full review 2026-12-31:** three independent agents, each with its own parsers, covered the hunt list and links, every draw and harvest number, and the page against the data. Their findings were fixed, re-checked over two more rounds, and the checks came back clean.
+  - **Draw numbers:** match on 8,658 pool records.
+  - **Harvest:** 619 of 619 match.
+  - **Booklet:** the list (676 hunts) and every field match.
+  - **Display:** no rendering errors.
+  - **Scripts:** `rev_links/`, `rev_nums/` and `rev_page/` in that session's scratchpad.
 - **Checked 2026-12-30** by an independent agent against the source files: 2026 and history numbers matched on all 675 hunts, `lic27` on all 636 readable lines, 40 sampled links were plausible, and harvest matched 525 of 525. Two known oddities remain:
   - In the 2024 report, the BHS-1-204 nonresident 2nd-choice drawn cell is the letter "a"; it's read as 1.
   - The BHS-RM area label loses its wrapped "Turkey Creek)".
@@ -820,6 +848,16 @@ python -P tools/draw-odds/build_newmexico.py --assemble  # raw/ -> nm-2026.json 
   | Outfitter | 12.5 | 12.6 | 1,670 |
 
   Scaling by each pool's own licenses was worse (nonresidents 10.2), so the estimate scales by the hunt's total licenses. The page shows this backtest in "About the 2027 estimate".
+- **Estimate kinds** (`est[p][2]`):
+  - `rate`: the formula above.
+  - `open`: every 1st choice drew and the hunt had licenses left over in 2026, with 2027 licenses at least 90% of 2026's. The estimate is 100% rather than scaled down.
+  - `nofirst`: no 1st-choice applicants in 2026.
+  - `nolic26`: the pool had no licenses in 2026. No rate and no estimate, shown as "—" rather than 0%.
+  - `none`: no licenses for the pool in 2027.
+  - `new`: no 2026 hunt.
+- **Small lines in the table:**
+  - Under 2027 tags: "2026 drew: x". It's what the pool drew, not a license change, so it has no up/down colour.
+  - Under harvest: "about x taken · y licenses". NMDOW's % is among hunters who reported, so "x of hunters" didn't always agree with it.
 
 **Template** (all behind `st.est`, so the other states are unaffected; their rendered text was diffed before and after with no changes):
 - **Pools:** a third pool, "O" (Outfitter).
