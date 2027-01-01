@@ -827,13 +827,22 @@ python -P tools/draw-odds/build_newmexico.py --assemble  # raw/ -> nm-2026.json 
   - **Unclear 2022 matches get no 2022 year.** A hunt that split later (ELK-1-370, 60 licenses, became two of 30) matches neither part.
   - **2022 coverage:** 475 hunts. Three independent rounds on 2026-12-31 checked the earlier versions hunt by hunt and every flagged error was fixed. The final rule changed no reviewed match; it dropped 24 unclear ones and added 8 whole-group matches.
 - **Full review 2026-12-31:** three independent agents, each with its own parsers, covered the hunt list and links, every draw and harvest number, and the page against the data. Their findings were fixed, re-checked over two more rounds, and the checks came back clean.
+- **Second full review 2026-12-31 (after the first was pushed):** the same three-agent split. Numbers: every draw, harvest, license and estimate figure matched NMDOW. Fixed:
+  - **Weapon type is `"Any weapon"`**, not `"Any Legal Weapon"`: the template's `WTYPE_ORDER` only knows the first, so rifle hunts had no weapon button at all. A new wtype must be in `WTYPE_ORDER`.
+  - **Two-digit hunt numbers** (ORX-STW-R10) didn't parse, so that hunt was missing. `NEW_CODE` allows `\d{0,2}`; inside an `rf""` pattern write `\d{{0,2}}` (a bare `{0,2}` is read as an f-string expression and silently broke seven hunts during the fix).
+  - **Summary applicants** count a split hunt's combined 2026 applicants once (Barbary sheep R 14,639 → 9,407).
+  - **Tag change** for New Mexico is the hunt's total licenses (2027 vs 2026, and vs 2025's `hist.lic`), computed for every pool; a pool's drawn count moved with leftovers (JAV-STW-R1 residents showed −98 with 1,100 licenses both years). The page's notes explain it.
+  - **Links:** the crossed-link group key includes `area_limit()` of the weapon text, so oryx Rhodes Canyon and Stallion Range (both unit 19W) no longer cancel each other; ORX-19W-R2-ES and -BHO now link ("Season moved").
+  - **Area text:** headers wrapped after a comma are joined (BER-1-104 "…WMAs, and Valle Vidal"); a weapon line ending in "," takes the next line (JAV "Statewide, except GMU 28"); `area_limit()` keeps a "Statewide … except" limit; oryx statewide hunts show "Statewide / Off-range". Bighorn area rows join a wrapped name ("San Francisco River / Turkey Creek") and label youth-only dates ", youth hunters only" (the booklet lists them under the public code).
+  - **Text:** the draw box says most (not all) WMA hunts are residents only (BER-1-104 is open to all); Utah's "Bear seasons" note now only shows where bear hunts use season types (it also showed on Idaho); "outfitter pool" wording; "capped at 100%" only when the scaling passed 100%; hunter/hunters plural; the Licenses TBD note no longer dates itself; search also matches the 2026 code when the query looks like one ("ELK-1-2", a digit after the second dash; "ELK-2-" stays the new unit-2 prefix).
+  - **Left as is:** the 2026 odds column shows "0% · 0 for 23" where a pool had no 2026 licenses (true; the estimate column says "—"); the ELK rifle restructure and ELK-51-M1 (season moved 8 weeks) stay "new"; unit 12 elk links by date, not license order.
   - **Draw numbers:** match on 8,658 pool records.
   - **Harvest:** 619 of 619 match.
-  - **Booklet:** the list (676 hunts) and every field match.
+  - **Booklet:** the list (677 hunts since the second review added ORX-STW-R10) and every field match.
   - **Display:** no rendering errors.
   - **Scripts:** `rev_links/`, `rev_nums/` and `rev_page/` in that session's scratchpad.
 - **Checked 2026-12-30** by an independent agent against the source files: 2026 and history numbers matched on all 675 hunts, `lic27` on all 636 readable lines, 40 sampled links were plausible, and harvest matched 525 of 525. Two known oddities remain:
-  - In the 2024 report, the BHS-1-204 nonresident 2nd-choice drawn cell is the letter "a"; it's read as 1.
+  - In the 2024 report, the BHS-1-204 nonresident 2nd-choice drawn cell is the letter "a"; it's read as 0 (the pool total of 1 comes from the total columns and is right).
   - The BHS-RM area label loses its wrapped "Turkey Creek)".
 
 **The estimate** (`estimate`; JS `estOf` and `estText`):
@@ -850,9 +859,9 @@ python -P tools/draw-odds/build_newmexico.py --assemble  # raw/ -> nm-2026.json 
   Scaling by each pool's own licenses was worse (nonresidents 10.2), so the estimate scales by the hunt's total licenses. The page shows this backtest in "About the 2027 estimate".
 - **Estimate kinds** (`est[p][2]`):
   - `rate`: the formula above.
-  - `open`: every 1st choice drew and the hunt had licenses left over in 2026, with 2027 licenses at least 90% of 2026's. The estimate is 100% rather than scaled down.
+  - `open`: every 1st choice drew and the hunt had licenses left over in 2026, and 2027 has at least as many licenses as were drawn in 2026 (changed 2026-12-31 from "at least 90% of 2026's licenses", which scaled DER-25-M1 to 88.9% with 40 licenses for 31 drawn). The estimate is 100% rather than scaled down. Estimates are stored to 7 decimals, so the table never shows 3.5% beside a 2026 rate of 3.6% with the same licenses.
   - `nofirst`: no 1st-choice applicants in 2026.
-  - `nolic26`: the pool had no licenses in 2026. No rate and no estimate, shown as "—" rather than 0%.
+  - `nolic26`: the pool had no licenses in 2026. No rate and no estimate, shown as "—" rather than 0%. A pool with no 2026 licenses **and** no 1st-choice applicants is `nofirst` instead ("no 1st choices in 2026"); only pools that had 1st choices but no licenses are `nolic26`.
   - `none`: no licenses for the pool in 2027.
   - `new`: no 2026 hunt.
 - **Small lines in the table:**

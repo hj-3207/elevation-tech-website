@@ -287,7 +287,7 @@ def season(m, year):
 
 
 FEE = r"(?:S|Q|HD|Q/HD)"
-NEW_CODE = r"([A-Z]{3})[- ]([A-Z0-9]+)-([BMPRS])(\d?)-([A-Z0-9/]+)-([A-Z]{3})"
+NEW_CODE = r"([A-Z]{3})[- ]([A-Z0-9]+)-([BMPRS])(\d{0,2})-([A-Z0-9/]+)-([A-Z]{3})"
 SPECIES_PAGES27 = {"DER": (54, 76), "ELK": (80, 97), "PRG": (101, 115), "BHS": (116, 118), "IBX": (119, 120),
                    "BBY": (121, 123), "ORX": (124, 128), "TUR": (129, 130), "JAV": (131, 132), "BER": (136, 136)}
 HEAD = re.compile(r"^(?:Units?(?!-)|GMUs?|Premium Statewide|Statewide)\b")
@@ -311,7 +311,7 @@ def book27():
                 continue
             # A code broken over two lines: "ELK-34-B1-APRE/6/A- S 200" + "PUB", or with the
             # qualifier before it: "ELK-53ECP-R1-MB- S 80" + "Cerro portion PUB".
-            mw = re.match(rf"^(.*?)\b([A-Z]{{3}}-[A-Z0-9]+-[BMPRS]\d?-[A-Z0-9/]+)-\s+({FEE})\s+(\d+|TBD\*?)$", ln)
+            mw = re.match(rf"^(.*?)\b([A-Z]{{3}}-[A-Z0-9]+-[BMPRS]\d{{0,2}}-[A-Z0-9/]+)-\s+({FEE})\s+(\d+|TBD\*?)$", ln)
             mt = re.match(r"^(.*?)\s*\b(PUB|PVT|YTH|YPV|MOB|MPV|MIL|VET)\b\s*(.*)$", lines[i + 1]) if mw and i + 1 < len(lines) else None
             if mt:
                 ln = f"{mw.group(1)}{mw.group(2)}-{mt.group(2)} {mw.group(3)} {mw.group(4)}"
@@ -351,11 +351,15 @@ def book27():
             if HEAD.match(ln) and len(ln) < 120:
                 # Footnote marks stuck to the header: "Unit 6B (Valles Caldera)1", "Unit 82" (8, note 2).
                 head, last = re.sub(r"(?<=[)a-z])\d$", "", ln).strip(), None
+                # A header wrapped after a comma: "... Colin Neblett WMAs," + "and Valle Vidal (Bag Limit: 1 Bear)".
+                if head.endswith(",") and i + 1 < len(lines) and re.match(r"^(?:and|or)\b", lines[i + 1]) and len(lines[i + 1]) < 60:
+                    head = f"{head} {lines[i + 1]}"
+                    lines[i + 1] = ""
                 continue
             # Qualifier lines under a row: "Any Legal / Mimbres" + "WMA only / NM" + "Resident Only",
             # "Muzzle / Excluding" + "Cerro portion".
             # At most two such lines, short, and not a table's trailing section title ("Pronghorn").
-            if last and len(ln) < 40 and (CONT.match(ln) or re.search(r"[/-]$", last["weapon"])
+            if last and len(ln) < 40 and (CONT.match(ln) or re.search(r"[/,-]$", last["weapon"])
                                           or ("/" in last["weapon"] and last.get("_q", 0) < 2 and len(ln) <= 30
                                               and re.match(r"^[A-Za-z]", ln) and "HUNT" not in ln and not re.search(DATES, ln)
                                               and ln not in ("Deer", "Elk", "Pronghorn", "Oryx", "Ibex", "Javelina", "Bear", "Turkey")
@@ -542,7 +546,8 @@ def link_2026(rows27, odds26, b26):
         r = by_code[new]
         if r["sp"] in ("BER", "BHS") or not r["seasons"] or start26(old) is None:
             continue
-        key = (r["sp"], r["code"].split("-")[2][0], r["bag"], r["unit"])
+        # The area limit too: oryx Rhodes Canyon and Stallion Range share unit 19W but are separate hunts.
+        key = (r["sp"], r["code"].split("-")[2][0], r["bag"], r["unit"], area_limit(r["weapon"]))
         groups.setdefault(key, []).append(new)
     for news in groups.values():
         changed = True
@@ -608,6 +613,10 @@ def bhs_areas():
         dates = re.sub(r"[-–] ?({MON}) ?(?=\d{1,2} [‘'’])", r"- \1 ", dates) if False else dates
         md = re.search(DATES, re.sub(r"(Jan|Feb)\s+(\d{1,2}) ([‘'’]\d\d)", r"\1 \2, \3", dates.replace("Jan ", "Jan ")))
         area = re.sub(r"\s*\d(?:,\s*\d)*$", "", re.sub(r"\)\s*\d+(?:,\s*\d+)*", ")", m.group(1))).strip()
+        if area.endswith("/") and re.match(r"^[A-Za-z .]+\)$", nxt):
+            area += " " + nxt                # "(San Francisco River /" + "Turkey Creek)"
+        # A youth-only date under the public code: the booklet lists it in the same table.
+        area = re.sub(r"\s*(?:/|[-\u2013])\s*Youth Only$", ", youth hunters only", area)
         cur.append([area] + (season(md, NEXT_YEAR) if md else ["", ""]) + [int(m.group(3)) if m.group(3).isdigit() else None])
     return out
 
@@ -716,7 +725,7 @@ SPECIES = [
     ("turkey", "Turkey (spring, bearded)", "Turkey", "img/drawodds-turkey.png", "TUR"),
 ]
 WEAPON = {"B": ("Bow", "Archery"), "M": ("Muzzleloader", "Muzzleloader"), "P": ("Primitive muzzleloader", "Muzzleloader"),
-          "R": ("Any legal weapon", "Any Legal Weapon"), "S": ("Any legal weapon", "Any Legal Weapon")}
+          "R": ("Any legal weapon", "Any weapon"), "S": ("Any legal weapon", "Any weapon")}  # wtype must be in the template's WTYPE_ORDER
 BAG = {"FAD": "Fork-antlered deer", "FAMD": "Fork-antlered mule deer", "FAWTD": "Fork-antlered whitetail",
        "ESWTD": "Either-sex whitetail", "ES": "Either sex", "MB/A": "Mature bull or antlerless", "APRE/6": "Bull, 6+ points",
        "APRE/6/A": "6+ point bull or antlerless", "RAM": "Ram", "BHO": "Broken-horn oryx", "BT": "Bearded turkey", "1B": "One bear"}
@@ -919,7 +928,7 @@ def estimate(L27, lic27, h26):
     year's rate and against scaling by each pool's own licenses: about as good as the first and
     better than the second (pool numbers are small, and the rule's rounding isn't always NMDOW's).
     how: "rate"; "open" (every 1st choice drew and the hunt had licenses left over in 2026, with
-    about as many in 2027: 100%); "nofirst" (no 1st-choice applicants in 2026); "nolic26" (the pool
+    at least as many 2027 licenses as were drawn in 2026: 100%); "nofirst" (no 1st-choice applicants in 2026); "nolic26" (the pool
     had no licenses in 2026, so no rate); "none" (no licenses for the pool in 2027)."""
     out = {}
     scale = lic27 / h26["lic"] if h26["lic"] else 1.0
@@ -933,10 +942,10 @@ def estimate(L27, lic27, h26):
             out[p] = [L27[p], None, "nofirst"]
         elif not t:
             out[p] = [L27[p], None, "nolic26"]
-        elif d1 >= a1 and sum(h26["tot"].values()) < h26["lic"] and lic27 >= h26["lic"] * 0.9:
+        elif d1 >= a1 and sum(h26["tot"].values()) < h26["lic"] and lic27 >= sum(h26["tot"].values()):
             out[p] = [L27[p], 1.0, "open"]
         else:
-            out[p] = [L27[p], round(min(1.0, d1 / a1 * scale), 5), "rate"]
+            out[p] = [L27[p], round(min(1.0, d1 / a1 * scale), 7), "rate"]
     return out
 
 
@@ -1066,8 +1075,10 @@ def assemble():
             lim = area_limit(r["weapon"]) if spc != "BHS" else ""
             if place and h["units"] == ul.replace("Unit ", ""):
                 place = ""
+            if area.startswith("Statewide") and area != "Statewide":
+                place = area                  # oryx "Statewide / Off-range" (off White Sands Missile Range)
             if lim and lim.lower() not in (place or "").lower():
-                place = f"{place or ul} · {lim}"
+                place = lim if not place and lim.startswith(ul) else f"{place or ul} · {lim}"   # "Statewide, except GMU 28"
             if place:
                 h["place"] = place
             if spc == "BHS":
@@ -1108,7 +1119,7 @@ def assemble():
                 h["notes"].append(["Two turkeys", "The bag limit on this hunt is two bearded turkeys (NMDOW's 2027-28 booklet), as in 2026."])
             if tbd:
                 h["tbd"] = 1
-                h["notes"].append(["Licenses TBD", f"Some of the 2027 hunt areas' licenses are to be posted by NMDOW by December 31, 2026;"
+                h["notes"].append(["Licenses TBD", f"NMDOW hadn't posted some of the 2027 hunt areas' licenses when this page was built (its booklet said by December 31, 2026);"
                                    f" until then the estimate uses 2026's {h26['lic']} licenses."])
             if not h26["byChoice"]:
                 h["noChoice"] = 1
@@ -1175,7 +1186,7 @@ def area_limit(w):
     lim = re.sub(r"(?:^|\s*/\s*)Restricted muzzleloader only", "", lim, flags=re.I)
     lim = re.sub(r"\s*/\s*NM$|^NM$", "", lim).strip(" /-–,")
     lim = re.sub(r"(\w)/ (\w)", r"\1/\2", lim)
-    return "" if re.match(r"^(?:Statewide|Youth Only|Once-in-a-|only$)", lim, re.I) else lim
+    return "" if re.match(r"^(?:Statewide|Youth Only|Once-in-a-|only$)", lim, re.I) and "except" not in lim.lower() else lim
 
 
 def o26_seasons(b26, old, lic):

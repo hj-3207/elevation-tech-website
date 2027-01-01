@@ -1035,7 +1035,8 @@ function analyze(h, res, system, light){
     // Wyoming compares quota to quota, so Tag change and Point creep are known here too (deer
     // 23-3 special 2026: 122 -> 111 licenses, nobody's 1st choice). Utah's and Colorado's history
     // has permits drawn only, so a hunt nobody drew would show a false drop: no trend there.
-    if (!light && a.noFirst && curState().noProj) a.trend = trend(h, res, system, a);
+    // New Mexico's Tag change is the hunt's licenses, known whatever this pool did.
+    if (!light && (a.noFirst || curState().est) && curState().noProj) a.trend = trend(h, res, system, a);
     return a;
   }
 
@@ -1145,7 +1146,14 @@ function trend(h, res, system, a){
   const p1 = past(D-1), p2 = past(D-2);
   const diff = (x, y) => x == null || y == null ? null : x - y;
   const t = {from1: D-1, from2: D-2, to: D, isNew: !p1 && !p2};
-  if (a.nextLoaded){
+  if (st.est){
+    // New Mexico: the hunt's total licenses, not one pool's share (an unused outfitter pool moves to
+    // residents in the draw, so a pool's drawn count isn't a license change).
+    t.to = D + 1; t.from1 = D; t.from2 = D - 1;
+    const L = h.split ? h.split[0] : h.lic27 == null ? h.lic26 : h.lic27, e1 = h.hist && h.hist[D-1];
+    t.tags1 = h.isNew || h.lic26 == null ? null : L - h.lic26;
+    t.tags2 = e1 && e1.lic != null ? L - e1.lic : null;
+  } else if (a.nextLoaded){
     t.to = D + 1; t.from1 = D; t.from2 = D - 1;
     t.tags1 = a.next[0] - a.tags;
     t.tags2 = p1 && p1.tags != null ? a.next[0] - p1.tags : null;
@@ -1616,7 +1624,7 @@ const DRAW_HOW = {
   CO: `<b>How Colorado's draw works:</b> 1st-choice licenses go to the most preference points; on the hardest hunts a few go to a random "hybrid" draw among applicants with 5+ points. Moose, Rocky Mountain bighorn and goat are a weighted random draw once you have 3 points. 2nd–4th choices don't use or cost points.`,
   ID: `<b>How Idaho's draw works:</b> controlled hunts are a random draw with no points. You pick a 1st and a 2nd choice; 2nd choices only get tags the 1st choices left, and unclaimed tags go to a second drawing. Nonresidents are held to about 10% of the tags. A few deer, elk and pronghorn hunts have unlimited tags. Moose, sheep and goat are once in a lifetime, and applying for one rules out most other controlled big game hunts that year.`,
   WY: `<b>How Wyoming's draw works:</b> where points apply (nonresident elk, deer and antelope; moose and sheep), 75% of licenses go to the most preference points and 25% are drawn at random among everyone left, points or not. Points count only for your 1st choice, and drawing it costs them. Moose and sheep take one hunt choice, and drawing a moose or full-price sheep license costs your points. Resident elk, deer and antelope are random only, and so are goat and bison for everyone. Nonresident elk, deer and antelope hunters choose the regular or the pricier special draw.`,
-  NM: `<b>How New Mexico's draw works:</b> a random draw with no points. Each application lists up to three hunts (deer and elk can add a 4th: any hunt with licenses left for the same weapon). Applications are drawn in random order and each one runs down its own choices before the next, so licenses also go to applicants who listed a hunt 2nd or 3rd. By law at least 84% of each hunt's licenses go to residents, 10% to applicants with a registered outfitter (residents or nonresidents) and 6% to nonresidents without one. Hunts on wildlife management areas are residents only.`,
+  NM: `<b>How New Mexico's draw works:</b> a random draw with no points. Each application lists up to three hunts (deer and elk can add a 4th: any hunt with licenses left for the same weapon). Applications are drawn in random order and each one runs down its own choices before the next, so licenses also go to applicants who listed a hunt 2nd or 3rd. By law at least 84% of each hunt's licenses go to residents, 10% to applicants with a registered outfitter (residents or nonresidents) and 6% to nonresidents without one. Most hunts on wildlife management areas are residents only (the hunt's note says so).`,
   NV: `<b>How Nevada's draw works:</b> no tags are set aside for top points. Each applicant gets their bonus points squared plus one draw numbers (5 points: 26) and keeps the lowest, and tags go lowest number first, so points raise your odds but never guarantee a tag. Each draw number runs down all five hunt choices before the next applicant's. Residents and nonresidents have separate quotas. Drawing a tag costs that species' points, and most come with a wait before you can apply again: 10 years for rams and goat, 7 for bull elk, 3 for pronghorn, and antlered moose is once in a lifetime.`,
 };
 function render(){
@@ -1662,7 +1670,7 @@ function render(){
   renderPRange(all, N);
   let list = all
     .filter(({h}) => !ui.wtypes.size || ui.wtypes.has(h.wtype))
-    .filter(({h}) => !q || (h.unit + " " + h.code + " " + h.weapon + " " + (h.notes || []).map(n => n[0]).join(" ")).toLowerCase().includes(q)
+    .filter(({h}) => !q || (h.unit + " " + h.code + " " + (h.code26 && /^[a-z]{3}-\d-\d/.test(q) ? h.code26 : "") + " " + h.weapon + " " + (h.notes || []).map(n => n[0]).join(" ")).toLowerCase().includes(q)
       || (h.units && (", " + h.units.replace(/\s+/g, " ") + ",").includes(", " + q + ","))   // "41" finds every code valid in unit 41
       || (h.units && /[a-z]/.test(q) && q.length >= 3 && h.units.toLowerCase().includes(q)))   // a unit's name: "bosque"
     .filter(({h}) => !ui.onlyStar || ui.stars.has(st.state + ":" + h.code))
@@ -1690,7 +1698,11 @@ function render(){
 
   const grouped = isGrouped();
   const units = new Set(list.map(x => x.h.unit));
-  const totTags = list.reduce((s,x) => s + x.a.next[0], 0), totApps = list.reduce((s,x) => s + x.a.apps, 0);
+  const totTags = list.reduce((s,x) => s + x.a.next[0], 0), totApps = (() => {
+    // New Mexico split hunts: both 2027 parts show the combined 2026 hunt's applicants; count that hunt once.
+    const seen = new Set();
+    return list.reduce((s,x) => { if (x.h.split){ if (seen.has(x.h.code26)) return s; seen.add(x.h.code26); } return s + x.a.apps; }, 0);
+  })();
   $("#summary").innerHTML =
     // On phones (.d-only hidden) this shrinks to one line: "145 hunts in 28 units · 3,051 tags · 50,869 applicants".
     // Wyoming's pool switch is folded into Filters on phones, so the line names the pool.
@@ -2032,19 +2044,21 @@ function estText(st, h){
   if (!e || e[2] === "new") return `No ${D} draw to go on: a new or changed hunt under ${N}'s new hunt codes.`;
   if (e[2] === "none") return `No ${resAdj()} licenses in ${N}${res === "N" && (h.notes || []).some(n => n[0] === "Residents only") ? ": New Mexico residents only" : ""}.`;
   const q = h.quota[res] || [0, 0, 0], r = (h.rows[res] || [])[0], a1 = r ? r[1] : 0, d1 = q[2];
-  if (e[2] === "nofirst") return `Nobody in the ${resAdj()} pool listed this hunt 1st in ${D}, so there's no rate to go on${q[0] ? `; its ${fmt(q[0])} ${resAdj()} license${q[0] === 1 ? "" : "s"} went to applicants who listed it 2nd or 3rd` : ""}.`;
-  if (e[2] === "nolic26") return `The ${resAdj()} pool had no licenses in ${D}, so there's no rate to go on; it gets ${fmt(e[0])} in ${N}.`;
+  const poolW = res === "O" ? "outfitter" : resAdj(), poolsW = res === "O" ? "outfitter" : resAdj();
+  if (e[2] === "nofirst") return `Nobody in the ${poolW} pool listed this hunt 1st in ${D}, so there's no rate to go on${q[0] ? `; its ${fmt(q[0])} ${resAdj()} license${q[0] === 1 ? "" : "s"} went to applicants who listed it 2nd or 3rd` : ""}.`;
+  if (e[2] === "nolic26") return `The ${poolW} pool had no licenses in ${D}, so there's no rate to go on; it gets ${fmt(e[0])} in ${N}.`;
   // A part of a split 2026 hunt: the combined hunt's rate, scaled by all the parts' licenses.
   const L27 = h.split ? h.split[0] : h.lic27 == null ? h.lic26 : h.lic27, same = L27 === h.lic26;
+  const capped = a1 > 0 && h.lic26 > 0 && d1 / a1 * L27 / h.lic26 > 1 + 1e-9;
   if (h.split) return `<b>${pct(e[1])}</b> for a 1st choice: ${D}'s ${resAdj()} 1st-choice rate in the combined hunt (${esc(h.code26)}), ${fmt(d1)} of ${fmt(a1)} (${pct(Math.min(1, d1 / a1))})` +
     (same ? `, with the same ${fmt(L27)} licenses now split between ${h.split[1].map(esc).join(" and ")}` : `, times ${N}'s ${fmt(L27)} licenses in ${h.split[1].map(esc).join(" and ")} over ${D}'s ${fmt(h.lic26)}`) +
-    (e[1] >= 1 ? ", capped at 100%" : "") + `. It assumes the same applicants, spread over the parts as the licenses are.` +
-    (bt && bt.est != null ? ` On ${fmt(bt.n)} past ${resAdj()} pools this estimate missed by ${bt.est.toFixed(1)} percentage points on average, so treat it as rough.` : "");
-  if (e[2] === "open") return `<b>${pct(e[1])}</b> for a 1st choice: in ${D} every ${resAdj()} 1st choice drew (${fmt(d1)} of ${fmt(a1)}) and the hunt had licenses left over, so the estimate stays at 100% with ${N}'s ${fmt(L27)} license${L27 === 1 ? "" : "s"}.`;
+    (capped ? ", capped at 100%" : "") + `. It assumes the same applicants, spread over the parts as the licenses are.` +
+    (bt && bt.est != null ? ` On ${fmt(bt.n)} past ${poolsW} pools this estimate missed by ${bt.est.toFixed(1)} percentage points on average, so treat it as rough.` : "");
+  if (e[2] === "open") return `<b>${pct(e[1])}</b> for a 1st choice: in ${D} every ${resAdj()} 1st choice drew (${fmt(d1)} of ${fmt(a1)}) and the hunt had licenses left over (${fmt(Object.values(h.quota).reduce((s, x) => s + x[0], 0))} of ${fmt(h.lic26)} drawn). ${N}'s ${fmt(L27)} license${L27 === 1 ? " is" : "s are"} still at least as many as were drawn, so the estimate stays at 100%.`;
   return `<b>${h.noChoice && e[1] > 0 ? "at most " : ""}${pct(e[1])}</b> for a 1st choice: ${D}'s ${resAdj()} 1st-choice rate, ${fmt(d1)} of ${fmt(a1)} (${pct(Math.min(1, d1 / a1))})` +
     (same ? `, with the same ${fmt(L27)} license${L27 === 1 ? "" : "s"}` : `, times ${N}'s ${fmt(L27)} licenses over ${D}'s ${fmt(h.lic26)}`) +
-    (e[1] >= 1 ? ", capped at 100%" : "") + `. It assumes the same applicants as in ${D}.` +
-    (bt && bt.est != null ? ` On ${fmt(bt.n)} past ${resAdj()} pools this estimate missed by ${bt.est.toFixed(1)} percentage points on average, so treat it as rough.` : "");
+    (capped ? ", capped at 100%" : "") + `. It assumes the same applicants as in ${D}.` +
+    (bt && bt.est != null ? ` On ${fmt(bt.n)} past ${poolsW} pools this estimate missed by ${bt.est.toFixed(1)} percentage points on average, so treat it as rough.` : "");
 }
 function nmHarvText(sp, h){
   const hv = h.harvest, H = harvYear(sp);
@@ -2052,7 +2066,7 @@ function nmHarvText(sp, h){
     : sp.key === "turkey" ? `NMDOW's turkey harvest report is by unit, not by draw hunt, so there's no success rate here.`
     : `NMDOW doesn't report bear harvest by draw hunt, so there's no success rate here.`;
   if (!hv) return `No ${H} harvest record for this hunt (new for ${curState().nextYear}, or not in NMDOW's ${H} report)`;
-  return `${hv[3].toFixed(0)}% success · about ${fmt(hv[2])} taken${hv[1] != null ? ` by an estimated ${fmt(hv[1])} hunters` : ""} on ${fmt(hv[0])} license${hv[0] === 1 ? "" : "s"} <span class="na">(NMDOW's ${esc(H)}–${esc(String(+H + 1).slice(2))} harvest report${h.harvestNo ? `, hunt ${esc(h.harvestNo)}` : ` under the ${esc(curState().drawYear)} code ${esc(h.code26 || "")}`}; success among hunters who reported, residents and nonresidents together)</span>`;
+  return `${hv[3].toFixed(0)}% success · about ${fmt(hv[2])} taken${hv[1] != null ? ` by an estimated ${fmt(hv[1])} hunter${hv[1] === 1 ? "" : "s"}` : ""} on ${fmt(hv[0])} license${hv[0] === 1 ? "" : "s"} <span class="na">(NMDOW's ${esc(H)}–${esc(String(+H + 1).slice(2))} harvest report${h.harvestNo ? `, hunt ${esc(h.harvestNo)}` : ` under the ${esc(curState().drawYear)} code ${esc(h.code26 || "")}`}; success among hunters who reported, residents and nonresidents together)</span>`;
 }
 // Bighorn sheep: the hunt areas and dates applicants pick from under the one code.
 const nmAreas = h => h.areas.map(x => `${esc(x[0])}: ${x[1] ? `${fmtDate(x[1])} – ${fmtDate(x[2])}` : "dates in the booklet"} · ${x[3] == null ? `<span class="na">licenses to be posted</span>` : `${fmt(x[3])} license${x[3] === 1 ? "" : "s"}`}`).join("<br>");
@@ -2463,7 +2477,8 @@ function renderExplain(st, sp){
       [`${N} tags`, `The hunt's ${N} licenses from NMDOW's ${N}–${String(N + 1).slice(2)} Hunting Rules and Info booklet, split into pools by the statute: at least 84% to residents (rounded up), 10% to applicants with a registered outfitter, 6% to nonresidents without one. NMDOW doesn't publish each hunt's split ahead of the draw, so this is an estimate; the same rule gave NMDOW's exact split for ${st.backtest && st.backtest.rule ? `${fmt(st.backtest.rule.ok)} of ${fmt(st.backtest.rule.n)}` : "most"} fully drawn hunts in ${D - 4}–${D}. Residents-only hunts (wildlife management areas) give the nonresident share to residents and keep the 10% outfitter pool, which goes to residents applying with an outfitter. The small line shows what the pool drew in ${D}; leftovers move between pools, so it isn't the same as a license change.`],
       [`${D} applicants`, `Applicants in this pool who listed the hunt as their 1st choice in the ${D} draw, from NMDOW's drawing odds report. 2nd and 3rd choices are in each hunt's detail.`],
       [`${D} 1st-choice odds`, `Licenses drawn by 1st-choice applicants in this pool divided by those applicants ("25 for 148"). New Mexico has no points, so everyone listing the hunt 1st had the same chance. For bear and turkey NMDOW gives only how many licenses each pool drew, not which choice drew them, so the rate counts every license and is marked ≤ (at most).`],
-      [`${N} est. 1st-choice odds`, `${D}'s 1st-choice rate for this pool, times the change in the hunt's licenses from ${D} to ${N}, at most 100%. It assumes the same number of applicants and that 1st choices take the same share of the licenses. ${bt && bt.est != null ? `Tested on NMDOW's ${D - 4}–${D} draws, each year estimated from the one before: it missed the actual ${resAdj()} 1st-choice rate by ${bt.est.toFixed(1)} percentage points on average (${fmt(bt.n)} pools), about the same as simply repeating last year's rate (${bt.same.toFixed(1)}). Applicant numbers swing from year to year, and that's most of the miss.` : ""} A hunt new for ${N} has no estimate.`],
+      [`${N} est. 1st-choice odds`, `${D}'s 1st-choice rate for this pool, times the change in the hunt's licenses from ${D} to ${N}, at most 100%. Where every 1st choice drew in ${D} and licenses were left over, it stays at 100% as long as ${N} has at least as many licenses as were drawn. It assumes the same number of applicants and that 1st choices take the same share of the licenses. ${bt && bt.est != null ? `Tested on NMDOW's ${D - 4}–${D} draws, each year estimated from the one before: it missed the actual ${resAdj()} 1st-choice rate by ${bt.est.toFixed(1)} percentage points on average (${fmt(bt.n)} pools), about the same as simply repeating last year's rate (${bt.same.toFixed(1)}). Applicant numbers swing from year to year, and that's most of the miss.` : ""} A hunt new for ${N} has no estimate.`],
+      [`Tag change`, `Change in the hunt's total licenses, all pools together, from ${D} to ${N}, with the change since ${D - 1} underneath. Orange means fewer licenses. It's the whole hunt because a pool's own share moves with leftovers: an outfitter pool nobody fills goes to residents in the draw.`],
       ...(hasHarvest(sp) ? [[`${H} harvest success`, `From NMDOW's ${H}–${String(H + 1).slice(2)} harvest report for that hunt under its ${D} code: the share of reporting hunters who took an animal, residents and nonresidents together.`]] : []),
       [`Pools`, `The switch picks the pool: residents, nonresidents applying without an outfitter, or the outfitter pool (residents or nonresidents who signed a contract with a registered New Mexico outfitter before applying; the outfitter or a guide must be with them in the field). Each pool draws only its own licenses. NMDOW warns that outfitted applicants rarely draw a hunt with 6 or fewer licenses, and nonresidents one with 12 or fewer.`],
       [`Hunt choices`, `Each application lists up to three hunts. NMDOW gives every application a random number, and in that order each one is matched to its 1st choice, then 2nd, then 3rd, before the next application. So licenses also go to applicants who listed a hunt 2nd or 3rd, and an applicant who draws their 1st choice never reaches the others. Deer and elk can add a 4th choice: any hunt for the same weapon with licenses left.`],
@@ -2521,7 +2536,7 @@ function renderExplain(st, sp){
       [`Hunts shown`, `Tags for antlered and horned animals: antlered mule deer, antlered elk, horns-longer-than-ears pronghorn, bighorn rams, mountain goat, antlered moose and black bear. Antlerless, spike elk, ewe, management and depredation hunts aren't shown, nor are junior, landowner, guided-nonresident, PIW, Silver State, Dream and Heritage tags.`]);
   }
   if (sp.pooled) items.push([`One pool`, `Limited-entry turkey doesn't split permits between residents and nonresidents: everyone, youth included, draws from the same permits, so the tables count everyone and the Resident and Nonres buttons show the same numbers. Youth get a first pass at 15% of the permits before the main draw, which takes a tag or two from adults; the odds don't model that.`]);
-  if (sp.key === "bear" && st.state !== "CO" && !st.lottery) items.push([`Bear seasons`, `Bear hunts are grouped by season (spring, summer, fall, multi-season) instead of weapon; the season buttons filter them.`]);
+  if (sp.key === "bear" && st.state !== "CO" && !st.lottery && sp.hunts.some(h => ["Spring", "Summer", "Fall"].includes(h.wtype))) items.push([`Bear seasons`, `Bear hunts are grouped by season (spring, summer, fall, multi-season) instead of weapon; the season buttons filter them.`]);
   if (sp.system === "preference" && st.state !== "CO") items.push([`Preference points`, `General-season deer gives every tag to the highest point holders, so there's no random half. The ${D} split is the highest level where fewer than 90% drew; group applications blur it slightly.`]);
   // Over-the-counter bear: its own section above this one (the owner preferred one note to a
   // badge on every unit, since most units have one), linking DWR's live unit list and the guidebook.
